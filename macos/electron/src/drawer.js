@@ -99,12 +99,14 @@ function botAt(x, y) {
 }
 
 let pointerOver = false;
-document.addEventListener('mousemove', e => {
-  const id = botAt(e.clientX, e.clientY);
+let sawMouseMove = false;
+
+function pointerAt(x, y, inside) {
+  const id = inside ? botAt(x, y) : null;
   if (!!id !== pointerOver) { pointerOver = !!id; window.limen.pointer(pointerOver); }
   for (const slot of slots.values()) {
     const r = slot.el.getBoundingClientRect();
-    slot.engine.setGaze(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2));
+    slot.engine.setGaze(x - (r.left + r.width / 2), y - (r.top + r.height / 2));
   }
   if (id !== hovered) {
     if (hovered) window.limen.leave();
@@ -113,12 +115,25 @@ document.addEventListener('mousemove', e => {
     if (id) hoverTimer = setTimeout(() => window.limen.hover(id), 400);
   }
   wake();
-});
+}
 
-document.addEventListener('mouseleave', () => {
+function pointerOut() {
   for (const slot of slots.values()) slot.engine.clearGaze();
   if (pointerOver) { pointerOver = false; window.limen.pointer(false); }
   if (hovered) { hovered = null; clearTimeout(hoverTimer); window.limen.leave(); }
+}
+
+document.addEventListener('mousemove', e => {
+  if (!sawMouseMove) { sawMouseMove = true; window.limen.sawMouseMove(); }
+  pointerAt(e.clientX, e.clientY, true);
+});
+document.addEventListener('mouseleave', pointerOut);
+
+// 兜底：Mac 上不能获得焦点的面板可能收不到 mouse-moved（Swift 版为此轮询指针），
+// 主进程在光标靠近抽屉时按 100 毫秒推送光标位置，走同一套逻辑。
+window.limen.onCursor(c => {
+  if (c.near) pointerAt(c.x, c.y, c.inside);
+  else pointerOut();
 });
 
 document.addEventListener('click', e => {

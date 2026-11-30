@@ -10,4 +10,6 @@ contextBridge.exposeInMainWorld('limen', {
   leave: () => ipcRenderer.send('leave'),
   cardHover: over => ipcRenderer.send('card-hover', over),
   cardSize: height => ipcRenderer.send('card-size', height),
+  onCursor: fn => ipcRenderer.on('cursor', (_e, c) => fn(c)),
+  sawMouseMove: () => ipcRenderer.send('saw-mousemove'),
 });

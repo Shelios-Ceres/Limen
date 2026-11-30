@@ -21,8 +21,8 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Helper (Core over JSON lines), self-contained osx-arm64
-        run: dotnet publish macos/bridge/Helper -c Release -r osx-arm64 --self-contained -o macos/electron/build/helper
+      - name: Helper (Core over JSON lines), self-contained single file osx-arm64, as macos-bridge.yml publishes it
+        run: dotnet publish macos/bridge/Helper -c Release -r osx-arm64 --self-contained -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true -o macos/electron/build/helper
 
       - name: Electron dependencies
         working-directory: macos/electron

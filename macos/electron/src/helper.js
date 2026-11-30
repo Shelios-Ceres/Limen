@@ -28,7 +28,7 @@ class Helper {
       this.stderrTail.push(String(chunk));
       if (this.stderrTail.length > 20) this.stderrTail.shift();
     });
-    child.on('error', error => this.onLog('helper error: ' + error.message));
+    child.on('error', error => this.onLog('helper error:', error));
     child.on('exit', code => this.onExit(child, code));
 
     if (this.root) {
@@ -60,7 +60,8 @@ class Helper {
     this.restarts++;
     this.onLog('helper exited with ' + code + ', restart #' + this.restarts);
     const wait = Math.min(30000, 1000 * 2 ** Math.min(this.restarts, 5));
-    setTimeout(() => this.start().catch(e => this.onLog('helper restart failed: ' + e.message)), wait);
+    // 重启没成功（比如 configure 失败）就结束这个进程，交给 exit 再按退避重试。
+    setTimeout(() => this.start().catch(e => { this.onLog('helper restart failed:', e); this.child?.kill(); }), wait);
   }
 
   call(request, timeoutMs = 15000) {

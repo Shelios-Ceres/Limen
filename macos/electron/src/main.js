@@ -15,7 +15,7 @@ const CARD_H = 420;
 const MODES = {
   level: ['screen-saver', 'pop-up-menu', 'floating', 'status'],
 };
-const DEFAULT_MODE = { level: 'screen-saver', fullScreen: true, panel: true, top: false };
+const DEFAULT_MODE = { level: 'screen-saver', fullScreen: true, panel: true, top: false, skipTransform: true };
 
 let helper = null;
 let drawer = null;
@@ -28,11 +28,20 @@ let shown = true;
 const startedAt = Date.now();
 const log = [];
 
-function note(line) {
-  const stamped = new Date().toISOString().slice(11, 19) + ' ' + line;
+// 日志会进“复制诊断信息”，所以只留到第一个路径或引号之前（Core 的错误是“类型名: 消息”，消息里可能带路径）。
+function safe(text) {
+  const cut = String(text).search(/['"\/\\]/);
+  return (cut >= 0 ? String(text).slice(0, cut) : String(text)).slice(0, 120).trim();
+}
+
+function note(line, error) {
+  const detail = error ? ' ' + (error.code ? error.code + ' ' : '') + safe(error.message ?? error) : '';
+  const stamped = new Date().toISOString().slice(11, 19) + ' ' + safe(line) + detail;
   log.push(stamped);
   if (log.length > 200) log.shift();
   if (!app.isPackaged || SELF_TEST) console.log(stamped);
+  // 开发时 stdout 被缓冲，另写一份到文件。
+  if (!app.isPackaged && process.env.LIMEN_ELECTRON_LOG) { try { fs.appendFileSync(process.env.LIMEN_ELECTRON_LOG, stamped + '\n'); } catch { /* 只是调试 */ } }
 }
 
 // ---------- Helper 的位置和隔离 ----------
@@ -106,7 +115,7 @@ function drawerBounds() {
 
 function applyMode(win) {
   win.setAlwaysOnTop(true, mode.level);
-  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: mode.fullScreen, skipTransformProcessType: true });
+  win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: mode.fullScreen, skipTransformProcessType: mode.skipTransform });
 }
 
 function createDrawer() {
@@ -174,14 +183,14 @@ async function poll() {
       bubbles: [],
       dismissed: [],
     });
-    if (frame.error) { note('frame error: ' + frame.error); return; }
+    if (frame.error) { note('frame error:', frame.error); return; }
     const layoutChanged = !lastFrame || JSON.stringify(visibleBots().map(b => b.id)) !==
       JSON.stringify(frame.bots.filter(b => b.visible).map(b => b.id)) || lastFrame.side !== frame.side;
     lastFrame = frame;
     if (layoutChanged) placeDrawer();
     drawer?.webContents.send('frame', frame);
   } catch (error) {
-    note('poll: ' + error.message);
+    note('poll:', error);
   }
 }
 
@@ -198,6 +207,7 @@ async function openCard(id) {
   card.setBounds({ x, y, width: CARD_W, height: CARD_H });
   await sendCard();
   card.showInactive();
+  if (tray) buildMenu();
 }
 
 async function sendCard() {
@@ -209,13 +219,15 @@ async function sendCard() {
     for (const id of ids) tasks[id] = await helper.call({ method: 'tasks', id });
     card.webContents.send('card', { cards, tasks, chinese: lastFrame?.chinese === true });
   } catch (error) {
-    note('card: ' + error.message);
+    note('card:', error);
   }
 }
 
 function closeCard() {
+  const wasOpen = cardBot !== null;
   cardBot = null;
   if (card && !card.isDestroyed()) card.hide();
+  if (tray && wasOpen) buildMenu();
 }
 
 // ---------- 托盘 ----------
@@ -247,12 +259,16 @@ function buildMenu() {
     { label: 'Limen Electron 小样 ' + app.getVersion(), enabled: false },
     { type: 'separator' },
     { label: shown ? '隐藏抽屉' : '显示抽屉', click: () => setShown(!shown) },
-    { label: '打开全员卡', click: () => openCard('all') },
+    cardBot ? { label: '关闭卡片', click: () => closeCard() } : { label: '打开全员卡', click: () => openCard('all') },
     { type: 'separator' },
     { label: '窗口层级（测试用）', submenu: levelItems },
     {
       label: '全屏应用上也显示', type: 'checkbox', checked: mode.fullScreen,
       click: () => { mode.fullScreen = !mode.fullScreen; saveMode(); applyMode(drawer); applyMode(card); buildMenu(); },
+    },
+    {
+      label: '全屏设置时不切换进程类型（skipTransformProcessType）', type: 'checkbox', checked: mode.skipTransform,
+      click: () => { mode.skipTransform = !mode.skipTransform; saveMode(); applyMode(drawer); applyMode(card); buildMenu(); },
     },
     {
       label: '用 panel 类型窗口（会重建窗口）', type: 'checkbox', checked: mode.panel,
@@ -310,6 +326,7 @@ async function diagnostic() {
     drawerWanted: drawerBounds(),
     drawerActual: drawer && !drawer.isDestroyed() ? drawer.getBounds() : null,
     drawerVisible: drawer && !drawer.isDestroyed() ? drawer.isVisible() : false,
+    pointer: { sawMouseMove, cursorPolls, lastCursorInside },
     bots: visibleBots().map(b => ({ id: b.id, phase: b.phase })),
     helper: { status: helper?.status, restarts: helper?.restarts, core: version?.core, runtime: version?.runtime, arch: version?.arch, memoryMB: helperMemoryMB },
     processes: metrics,
@@ -323,10 +340,36 @@ async function copyDiagnostic() {
 
 // ---------- IPC ----------
 
+let sawMouseMove = false;
+let cursorPolls = 0;
+let lastCursorInside = false;
+ipcMain.on('saw-mousemove', () => { sawMouseMove = true; });
+
+// 光标兜底：靠近抽屉（外扩 150 点）时每 100 毫秒把位置推给渲染进程；离开时推一次 near:false。
+let cursorNear = false;
+function pollCursor() {
+  if (!shown || !drawer || drawer.isDestroyed()) return;
+  // 开发时可以用 LIMEN_ELECTRON_FAKE_CURSOR="x,y"（相对抽屉左上角）模拟光标，验证悬停开卡这条路。
+  const fake = !app.isPackaged && process.env.LIMEN_ELECTRON_FAKE_CURSOR ? process.env.LIMEN_ELECTRON_FAKE_CURSOR.split(",").map(Number) : null;
+  const real = screen.getCursorScreenPoint();
+  const p = fake ? { x: drawer.getBounds().x + fake[0], y: drawer.getBounds().y + fake[1] } : real;
+  const b = drawer.getBounds();
+  const margin = 150;
+  const near = p.x >= b.x - margin && p.x <= b.x + b.width + margin && p.y >= b.y - margin && p.y <= b.y + b.height + margin;
+  if (!app.isPackaged && process.env.LIMEN_ELECTRON_LOG && cursorPolls === 0 && !pollCursor.once) { pollCursor.once = true; note('cursor ' + p.x + ',' + p.y + ' drawer ' + [b.x, b.y, b.width, b.height].join(' ')); }
+  if (!near && !cursorNear) return;
+  cursorNear = near;
+  const inside = p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
+  lastCursorInside = inside;
+  cursorPolls++;
+  drawer.webContents.send('cursor', { near, inside, x: p.x - b.x, y: p.y - b.y });
+  if (!app.isPackaged && inside !== pollCursor.lastInside) { pollCursor.lastInside = inside; note('cursor inside=' + inside + ' at ' + (p.x - b.x) + ',' + (p.y - b.y)); }
+}
+
 ipcMain.on('pointer', (_e, over) => {
   if (drawer && !drawer.isDestroyed()) drawer.setIgnoreMouseEvents(!over, { forward: true });
 });
-ipcMain.on('hover', (_e, id) => { if (id) openCard(id); });
+ipcMain.on('hover', (_e, id) => { if (!app.isPackaged) note('hover ' + id); if (id) openCard(id); });
 ipcMain.on('leave', () => {
   setTimeout(() => { if (!cardHovered) closeCard(); }, 350);
 });
@@ -363,6 +406,8 @@ async function selfTest() {
     check('frame', Array.isArray(frame.bots) && frame.bots.length > 0, frame.bots?.length + ' bots, theme ' + frame.theme);
     const cards = await helper.call({ method: 'card', id: null });
     check('card', Array.isArray(cards.cards), (cards.cards || []).length + ' cards');
+    const diag = await helper.call({ method: 'diagnose' });
+    check('sqlite', String(diag.sqlite).startsWith('ok'), String(diag.sqlite));
     const tasks = await helper.call({ method: 'tasks', id: 'claude' });
     check('tasks', Array.isArray(tasks.rows), (tasks.rows || []).length + ' rows, ' + tasks.summary);
     for (const file of ['characters.mjs', 'classic.mjs']) {
@@ -395,7 +440,7 @@ app.whenReady().then(async () => {
     helper = makeHelper();
     await helper.start();
   } catch (error) {
-    note('helper start failed: ' + error.message);
+    note('helper start failed:', error);
   }
   await poll();
   createDrawer();
@@ -404,6 +449,7 @@ app.whenReady().then(async () => {
   tray.setToolTip('Limen 小样');
   buildMenu();
   setInterval(poll, 500);
+  setInterval(pollCursor, 100);
   // 开发时截图用：启动后直接打开全员卡。
   if (!app.isPackaged && process.env.LIMEN_ELECTRON_OPEN_CARD) setTimeout(() => openCard('all'), 4000);
   setInterval(() => { if (cardBot) sendCard(); }, 2000);
