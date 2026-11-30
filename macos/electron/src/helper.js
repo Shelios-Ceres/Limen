@@ -28,14 +28,21 @@ class Helper {
       this.stderrTail.push(String(chunk));
       if (this.stderrTail.length > 20) this.stderrTail.shift();
     });
-    child.on('error', error => this.onLog('helper error:', error));
+    child.on('error', error => {
+      this.onLog('helper error:', error);
+      // 起不来（ENOENT、没有执行权限）时不会有 exit：让排着的请求立刻失败，launch 就会按退避重试。
+      if (child !== this.child) return;
+      if (this.busy) { this.busy.reject(error); this.busy = null; }
+      for (const item of this.queue.splice(0)) item.reject(error);
+    });
+    child.stdin.on('error', error => this.onLog('helper stdin:', error)); // 刚崩溃时再写入会 EPIPE
     child.on('exit', code => this.onExit(child, code));
 
     if (this.root) {
-      const configured = await this.call({ method: 'configure', root: this.root });
+      const configured = await this.call({ method: 'configure', root: this.root }, 60000);
       if (configured.rooted !== true) throw new Error('helper did not take the isolated root');
     }
-    const started = await this.call({ method: 'appStart' });
+    const started = await this.call({ method: 'appStart' }, 60000); // 真实 home 上第一次扫描可能较慢
     if (started.ok !== true) throw new Error('appStart failed: ' + JSON.stringify(started));
     this.status = 'running';
   }
@@ -59,9 +66,25 @@ class Helper {
     if (this.stopping) return;
     this.restarts++;
     this.onLog('helper exited with ' + code + ', restart #' + this.restarts);
-    const wait = Math.min(30000, 1000 * 2 ** Math.min(this.restarts, 5));
-    // 重启没成功（比如 configure 失败）就结束这个进程，交给 exit 再按退避重试。
-    setTimeout(() => this.start().catch(e => { this.onLog('helper restart failed:', e); this.child?.kill(); }), wait);
+    setTimeout(() => this.launch(), this.backoff());
+  }
+
+  backoff() { return Math.min(30000, 1000 * 2 ** Math.min(this.restarts, 5)); }
+
+  // 启动，失败了（找不到程序、没有执行权限、configure 或 appStart 失败、超时）就结束这个进程，按退避再试。
+  launch() {
+    return this.start().catch(error => {
+      this.onLog('helper start failed:', error);
+      const child = this.child;
+      this.child = null; // 之后它的 exit 不再触发重启，由这里安排
+      this.status = 'crashed';
+      try { child?.kill(); } catch { /* 已经没了 */ }
+      if (this.busy) { this.busy.reject(error); this.busy = null; }
+      for (const item of this.queue.splice(0)) item.reject(error);
+      if (this.stopping) return;
+      this.restarts++;
+      setTimeout(() => this.launch(), this.backoff());
+    });
   }
 
   call(request, timeoutMs = 15000) {

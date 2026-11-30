@@ -132,6 +132,7 @@ function createDrawer() {
     show: false,
     backgroundColor: '#00000000',
     enableLargerThanScreen: true,
+    acceptFirstMouse: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -150,7 +151,7 @@ function createCard() {
     width: CARD_W, height: CARD_H,
     type: process.platform === 'darwin' && mode.panel ? 'panel' : undefined,
     transparent: true, frame: false, resizable: false, movable: false, hasShadow: true,
-    focusable: false, skipTaskbar: true, show: false, backgroundColor: '#00000000',
+    focusable: false, skipTaskbar: true, show: false, backgroundColor: '#00000000', acceptFirstMouse: true,
     webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: false },
   });
   applyMode(card);
@@ -158,6 +159,7 @@ function createCard() {
 }
 
 function rebuildWindows() {
+  cardBot = null;
   drawer?.destroy(); card?.destroy();
   createDrawer(); createCard();
 }
@@ -171,8 +173,10 @@ function placeDrawer() {
 
 // ---------- 轮询 frame ----------
 
+let polling = false;
 async function poll() {
-  if (!helper || helper.status !== 'running') return;
+  if (polling || !helper || helper.status !== 'running') return;
+  polling = true;
   try {
     const frame = await helper.call({
       method: 'frame',
@@ -191,6 +195,8 @@ async function poll() {
     drawer?.webContents.send('frame', frame);
   } catch (error) {
     note('poll:', error);
+  } finally {
+    polling = false;
   }
 }
 
@@ -206,6 +212,8 @@ async function openCard(id) {
   const y = Math.max(d.workArea.y, Math.min(b.y, d.workArea.y + d.workArea.height - CARD_H));
   card.setBounds({ x, y, width: CARD_W, height: CARD_H });
   await sendCard();
+  // 等 Helper 期间卡可能已经被关掉或换了角色。
+  if (cardBot !== id || !card || card.isDestroyed()) return;
   card.showInactive();
   if (tray) buildMenu();
 }
@@ -306,7 +314,7 @@ async function diagnostic() {
   let version = null;
   try { version = await helper.call({ method: 'version' }); } catch { /* 留空 */ }
   try {
-    if (helper.child?.pid && process.platform !== 'win32') {
+    if (helper?.child?.pid && process.platform !== 'win32') {
       const { execFileSync } = require('child_process');
       const rss = execFileSync('ps', ['-o', 'rss=', '-p', String(helper.child.pid)], { encoding: 'utf8' });
       helperMemoryMB = Math.round(Number(rss.trim()) / 1024);
@@ -347,8 +355,21 @@ ipcMain.on('saw-mousemove', () => { sawMouseMove = true; });
 
 // 光标兜底：靠近抽屉（外扩 150 点）时每 100 毫秒把位置推给渲染进程；离开时推一次 near:false。
 let cursorNear = false;
+let cardHoveredByPoll = false;
 function pollCursor() {
   if (!shown || !drawer || drawer.isDestroyed()) return;
+  // 卡片同理：非活动窗口可能收不到 mouseenter/mouseleave，按光标位置判断是不是停在卡上。
+  if (cardBot && card && !card.isDestroyed() && card.isVisible()) {
+    const c = card.getBounds(), q = screen.getCursorScreenPoint();
+    const onCard = q.x >= c.x && q.x < c.x + c.width && q.y >= c.y && q.y < c.y + c.height;
+    if (onCard !== cardHoveredByPoll) {
+      cardHoveredByPoll = onCard;
+      cardHovered = onCard;
+      if (!onCard) setTimeout(() => { if (!cardHovered) closeCard(); }, 350);
+    }
+  } else {
+    cardHoveredByPoll = false;
+  }
   // 开发时可以用 LIMEN_ELECTRON_FAKE_CURSOR="x,y"（相对抽屉左上角）模拟光标，验证悬停开卡这条路。
   const fake = !app.isPackaged && process.env.LIMEN_ELECTRON_FAKE_CURSOR ? process.env.LIMEN_ELECTRON_FAKE_CURSOR.split(",").map(Number) : null;
   const real = screen.getCursorScreenPoint();
@@ -392,7 +413,7 @@ async function selfTest() {
   // Windows 上 Electron 的 stdout 不一定接得到，结果同时写到 LIMEN_SELFTEST_OUT 指定的文件。
   const say = line => {
     console.log(line);
-    if (process.env.LIMEN_SELFTEST_OUT) fs.appendFileSync(process.env.LIMEN_SELFTEST_OUT, line + '\n');
+    if (process.env.LIMEN_SELFTEST_OUT) { try { fs.appendFileSync(process.env.LIMEN_SELFTEST_OUT, line + '\n'); } catch { /* 写不了就只打到 stdout */ } }
   };
   const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); say((ok ? 'ok   ' : 'FAIL ') + name + (detail ? '  ' + detail : '')); };
   try {
@@ -418,6 +439,20 @@ async function selfTest() {
       const svg = bot.svg(44, 'b0');
       check('engine ' + file, svg.startsWith('<svg') || svg.includes('<'), svg.length + ' chars');
     }
+    // 渲染进程：真的加载抽屉页和卡片页（CSP、file:// 下的 .mjs 模块、preload），看画出了几个角色、几段卡片。
+    lastFrame = frame;
+    createDrawer();
+    createCard();
+    await Promise.all([drawer, card].map(w => new Promise(r => w.webContents.once('did-finish-load', r))));
+    drawer.webContents.send('frame', frame);
+    await new Promise(r => setTimeout(r, 1500));
+    const drawn = await drawer.webContents.executeJavaScript("document.querySelectorAll('#strip .bot svg').length");
+    const wanted = frame.bots.filter(b => b.visible).length;
+    check('drawer page draws', drawn > 0 && drawn === wanted, drawn + ' of ' + wanted + ' characters');
+    card.webContents.send('card', { cards, tasks: { claude: tasks }, chinese: false });
+    await new Promise(r => setTimeout(r, 300));
+    const sections = await card.webContents.executeJavaScript("document.querySelectorAll('#panel .section').length");
+    check('card page renders', sections === (cards.cards || []).length, sections + ' sections');
   } catch (error) {
     check('self test', false, error.message + ' ' + (helper?.stderrTail.join('').slice(-400) || ''));
   }
@@ -436,18 +471,20 @@ app.whenReady().then(async () => {
   if (SELF_TEST) return selfTest();
   if (process.platform === 'darwin') app.dock?.hide();
   loadMode();
-  try {
-    helper = makeHelper();
-    await helper.start();
-  } catch (error) {
-    note('helper start failed:', error);
-  }
-  await poll();
-  createDrawer();
-  createCard();
+  // 托盘先出来：Helper 起不来时也能看到菜单、复制诊断信息、退出。
   tray = new Tray(trayImage());
   tray.setToolTip('Limen 小样');
+  createDrawer();
+  createCard();
   buildMenu();
+  try {
+    helper = makeHelper();
+    await helper.launch();
+  } catch (error) {
+    note('helper:', error);
+  }
+  await poll();
+  placeDrawer();
   setInterval(poll, 500);
   setInterval(pollCursor, 100);
   // 开发时截图用：启动后直接打开全员卡。
