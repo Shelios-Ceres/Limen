@@ -1,0 +1,40 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'">
+<style>
+  :root {
+    --bg: rgba(250, 250, 249, 0.97); --ink: #1d1d1f; --ink2: #6e6e73; --ink3: #a1a1a6; --line: rgba(0,0,0,0.08);
+    --run: #2f7d4f; --wait: #b26b00; --err: #c0392b; --done: #6e6e73;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: rgba(36, 36, 38, 0.97); --ink: #f5f5f7; --ink2: #a1a1a6; --ink3: #6e6e73; --line: rgba(255,255,255,0.1);
+      --run: #5ac58a; --wait: #f0a43a; --err: #ff6b5e; --done: #a1a1a6; }
+  }
+  html, body { margin: 0; background: transparent; font: 12px -apple-system, "Segoe UI", "PingFang SC", sans-serif; color: var(--ink); }
+  #panel { margin: 6px; background: var(--bg); border-radius: 12px; border: 1px solid var(--line); padding: 10px 12px;
+    max-height: 396px; overflow: hidden; box-shadow: 0 6px 24px rgba(0,0,0,0.18); }
+  .section + .section { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+  .head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  .name { font-weight: 600; font-size: 13px; }
+  .phase { color: var(--ink2); }
+  .quota { color: var(--ink2); white-space: nowrap; }
+  .quota .warn { color: var(--err); }
+  .summary { color: var(--ink2); margin: 2px 0 4px; }
+  .row { display: flex; justify-content: space-between; gap: 8px; padding: 1px 0; }
+  .row .title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+  .row .word { color: var(--ink2); white-space: nowrap; }
+  .sub { color: var(--ink2); padding-left: 10px; font-size: 11px; display: flex; justify-content: space-between; }
+  .needsYou .word, .needsYou .title { color: var(--wait); }
+  .error .word, .error .title { color: var(--err); }
+  .done .word { color: var(--done); }
+  .more { color: var(--ink3); }
+  .tokens { color: var(--ink2); margin-top: 6px; display: flex; justify-content: space-between; }
+</style>
+</head>
+<body>
+<div id="panel"></div>
+<script src="card.js"></script>
+</body>
+</html>

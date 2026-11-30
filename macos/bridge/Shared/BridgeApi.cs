@@ -20,7 +20,7 @@ public static class BridgeApi
             var method = request.RootElement.TryGetProperty("method", out var m) ? m.GetString() : null;
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
             var reply = method is "frame" or "card" or "setDrawer" or "systemEvent" or "settings"
-                or "set" or "agent" or "usage" or "rescan" or "looks"
+                or "set" or "agent" or "usage" or "rescan" or "looks" or "tasks"
                 ? UiThread.RunSerial(Dispatch) : Dispatch();
 
             string Dispatch() => method switch
@@ -36,6 +36,7 @@ public static class BridgeApi
                 "log" => Log(request.RootElement),
                 "frame" => AppModel.Frame(request.RootElement),
                 "card" => AppModel.Card(request.RootElement),
+                "tasks" => TasksApi.Tasks(request.RootElement),
                 "looks" => AppModel.Looks(request.RootElement),
                 "rotationStates" => RotationApi.States(request.RootElement),
                 "rotationSetup" => RotationApi.Setup(request.RootElement),

@@ -1,0 +1,78 @@
+# Mac Electron 小样（E0）：在 macOS runner 上打测试包，只作为 artifact 上传。
+# 不建 release，不生成 appcast，不碰 release.yml / windows-release.yml；包用独立的 bundle ID，不带 SUFeedURL。
+name: macOS Electron preview
+
+on:
+  push:
+    branches: ["mac/electron-**"]
+  workflow_dispatch:
+
+jobs:
+  preview:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Helper (Core over JSON lines), self-contained osx-arm64
+        run: dotnet publish macos/bridge/Helper -c Release -r osx-arm64 --self-contained -o macos/electron/build/helper
+
+      - name: Electron dependencies
+        working-directory: macos/electron
+        run: npm ci --no-audit --no-fund
+
+      - name: Package LimenPreview.app (arm64, not signed by electron-builder)
+        working-directory: macos/electron
+        run: npm run pack:mac
+
+      - name: Ad-hoc sign the whole bundle (arm64 refuses unsigned code)
+        working-directory: macos/electron
+        run: |
+          APP=out/mac-arm64/LimenPreview.app
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+          codesign -dv "$APP" 2>&1 | grep -E "Identifier|Signature" || true
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$APP/Contents/Info.plist"
+          if /usr/libexec/PlistBuddy -c "Print :SUFeedURL" "$APP/Contents/Info.plist" 2>/dev/null; then echo "::error::the preview must not carry SUFeedURL"; exit 1; fi
+
+      - name: Self test from the bundle (isolated root, Helper + engines)
+        timeout-minutes: 3
+        working-directory: macos/electron
+        run: |
+          export LIMEN_ELECTRON_ROOT="$RUNNER_TEMP/selftest-root"
+          mkdir -p "$LIMEN_ELECTRON_ROOT"
+          out/mac-arm64/LimenPreview.app/Contents/MacOS/LimenPreview --self-test | tee "$RUNNER_TEMP/selftest.txt"
+          grep -q "SELF TEST OK" "$RUNNER_TEMP/selftest.txt"
+
+      - name: Smoke test (the app starts and stays up for 20 s)
+        timeout-minutes: 3
+        working-directory: macos/electron
+        run: |
+          export LIMEN_ROOT="$RUNNER_TEMP/smoke-root"
+          mkdir -p "$LIMEN_ROOT"
+          out/mac-arm64/LimenPreview.app/Contents/MacOS/LimenPreview > "$RUNNER_TEMP/smoke.log" 2>&1 &
+          pid=$!
+          sleep 20
+          status=ok
+          if kill -0 "$pid" 2>/dev/null; then echo "still running after 20 s"; else echo "::error::the app exited early"; status=early; fi
+          ps -o pid,rss,%cpu,comm -A | grep -E "LimenPreview|AgentIslandHelper" | grep -v grep || true
+          pkill -9 -f LimenPreview || true
+          head -60 "$RUNNER_TEMP/smoke.log"
+          [ "$status" = ok ]
+
+      - name: Zip for the friend (ditto keeps symlinks and permissions)
+        working-directory: macos/electron
+        run: ditto -c -k --sequesterRsrc --keepParent out/mac-arm64/LimenPreview.app "$RUNNER_TEMP/LimenPreview-arm64.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LimenPreview-arm64
+          path: ${{ runner.temp }}/LimenPreview-arm64.zip
+          retention-days: 14

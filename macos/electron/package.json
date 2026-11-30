@@ -1,0 +1,31 @@
+{
+  "name": "limen-electron-preview",
+  "productName": "LimenPreview",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Limen 的 Mac Electron 小样（E0），只用于测试，不走正式发布。",
+  "main": "src/main.js",
+  "scripts": {
+    "engine": "node scripts/copy-engine.js",
+    "start": "npm run engine && electron .",
+    "self-test": "npm run engine && electron . --self-test",
+    "pack:mac": "npm run engine && electron-builder --mac dir --arm64"
+  },
+  "devDependencies": {
+    "electron": "44.11.3",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "dev.agentisland.LimenElectronPreview",
+    "productName": "LimenPreview",
+    "directories": { "output": "out" },
+    "files": ["src/**/*", "package.json"],
+    "extraResources": [{ "from": "build/helper", "to": "helper" }],
+    "asar": false,
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "identity": null,
+      "extendInfo": { "LSUIElement": true }
+    }
+  }
+}
