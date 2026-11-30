@@ -79,11 +79,11 @@ internal sealed partial class DrawerWindow
             else
             {
                 var index = bot.Index;
-                _commands.Enqueue(() =>
+                Post(() =>
                 {
                     // A character asleep under reduced motion stays still.
                     if (!DrawerLooks.HoldsStill(_slots[index].EngineState, _theme, _reducedMotion, _bots[index].Look)) _engine?.Poke(index);
-                    _slots[index].NextStep = 0;
+                    Stir(_slots[index], _clock.Elapsed.TotalSeconds);
                 });
                 // A click opens the character's agent in Settings; the shared
                 // character opens Grok's. Pixel's card goes in one frame: the
@@ -133,7 +133,11 @@ internal sealed partial class DrawerWindow
         if (_refused)
         {
             // Classic's rubber band follows the pointer while it pulls.
-            if (_moment is { Tug: true }) _tug = DrawerMoves.Rubber(dy / _scene.Scale, DragThreshold);
+            if (_moment is { Tug: true })
+            {
+                _tug = DrawerMoves.Rubber(dy / _scene.Scale, DragThreshold);
+                Wake();
+            }
             return;
         }
         if (!_dragging && Math.Abs(dy) < DragThreshold * _scene.Scale) return;
@@ -201,6 +205,7 @@ internal sealed partial class DrawerWindow
         {
             Play(DrawerMoves.Spring(NewMoment(shown, side), TopDown(shown), _tug));
             _tug = 0;
+            Wake(redraw: true);
         }
     }
 }

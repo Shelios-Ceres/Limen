@@ -129,8 +129,11 @@ internal sealed partial class DrawerWindow
     /// its set's resting state, or in a set without one idles, unfidgeting.
     /// The loop takes only the latest state per character, so a loop that
     /// rests (drawer hidden, displays off) does not pile up every change.
-    private void Show(Bot bot, string entry, string hold) =>
+    private void Show(Bot bot, string entry, string hold)
+    {
         Volatile.Write(ref _shows[bot.Index], new PendingShow(entry, hold, bot.Rest is not null, _theme, bot.Phase));
+        Wake();
+    }
 
     /// On the game loop: the states Show left since the last frame.
     private void TakeShows()
@@ -143,6 +146,7 @@ internal sealed partial class DrawerWindow
             slot.Hold = hold;
             slot.Resting = resting;
             slot.Since = _clock.Elapsed.TotalSeconds;
+            slot.StirUntil = slot.Since + DrawerPacing.StirSeconds;
             slot.Fidget = null;
             slot.NextFidget = slot.Since + FidgetGap * (0.5 + Random.Shared.NextDouble());
             slot.Phase = phase;

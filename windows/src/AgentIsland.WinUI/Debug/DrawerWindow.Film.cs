@@ -115,7 +115,7 @@ internal sealed partial class DrawerWindow
         DebugTrace.Write("menu film saved in " + directory);
     }
 
-    public void DebugFilm(string directory) => _commands.Enqueue(() =>
+    public void DebugFilm(string directory) => Post(() =>
     {
         try
         {

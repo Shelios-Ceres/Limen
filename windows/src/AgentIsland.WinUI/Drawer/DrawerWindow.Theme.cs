@@ -57,7 +57,7 @@ internal sealed partial class DrawerWindow
         // hidden) is superseded: its engine goes now, not when the loop wakes.
         var handoff = new Handoff(engine);
         Interlocked.Exchange(ref _handoff, handoff)?.Engine?.Dispose();
-        _commands.Enqueue(() =>
+        Post(() =>
         {
             if (Interlocked.CompareExchange(ref _handoff, null, handoff) != handoff) return;
             var old = _engine;
@@ -118,6 +118,7 @@ internal sealed partial class DrawerWindow
                 slot.NextStep = 0;
                 // A bot held still steps into its new look's settled pose first.
                 slot.Since = _clock.Elapsed.TotalSeconds;
+                slot.StirUntil = slot.Since + DrawerPacing.StirSeconds;
                 var holdsStill = DrawerLooks.HoldsStill(slot.Hold, theme, _reducedMotion, look);
                 engine.SetState(index, slot.Hold, holdsStill ? 0 : -1);
                 if (theme == CharacterTheme.Pixel && !holdsStill && !_reducedMotion) engine.Poke(index);
@@ -126,7 +127,7 @@ internal sealed partial class DrawerWindow
             // new look swaps in at the middle. Only a visible bot, and one moment at a time.
             if (theme == CharacterTheme.Classic && _shown && bot.Visible && _moment is null)
                 Play(DrawerMoves.Flip(NewMoment(_scene.Shown, DrawerStore.Shared.Side), index, Swap, _reducedMotion));
-            else _commands.Enqueue(Swap);
+            else Post(Swap);
         }
         RefreshCard();
     }

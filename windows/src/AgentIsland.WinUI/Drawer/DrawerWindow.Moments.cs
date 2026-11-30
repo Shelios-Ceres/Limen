@@ -15,8 +15,14 @@ internal sealed partial class DrawerWindow
     /// display, and nothing can be drawn over it.
     private void Guard()
     {
+        var reduced = _reducedMotion;
+        var cap = _activeCap;
         _reducedMotion = Motion.ReducedMotion;
         UpdateCap();
+        // Either changes the rates a resting loop was timed by. Otherwise a
+        // plain wake: a timed loop that lost its timer (a frame that threw)
+        // stalls for a second at most.
+        Wake(redraw: reduced != _reducedMotion || cap != _activeCap);
         ApplyAway(!_displays.On || Win32.InputDesktopElsewhere());
         // The work area changes without a display change when the taskbar
         // auto-hides or resizes, an app bar docks, or the taskbar reaches a
@@ -79,7 +85,7 @@ internal sealed partial class DrawerWindow
             else if (_moment is not null) ClearMoment();
             AppWindow.Show(false);
             KeepOnTop();
-            _canvas.Paused = _away;
+            SetLive(!_away);
         }
         else
         {
@@ -99,12 +105,12 @@ internal sealed partial class DrawerWindow
         if (away == _away) return;
         _away = away;
         DebugTrace.Write($"drawer {(away ? "away: the game loop rests" : "back: the game loop runs")}");
-        if (_shown) _canvas.Paused = away;
+        if (_shown) SetLive(!away);
     }
 
     private void HideWindow()
     {
-        _canvas.Paused = true;
+        SetLive(false);
         AppWindow.Hide();
     }
 
@@ -135,6 +141,7 @@ internal sealed partial class DrawerWindow
         if (_moment is { } old) _commands.Enqueue(old.RunRest);
         _afterMoment = after;
         _moment = moment;
+        Wake(redraw: true);
         Win32.SetWindowRgn(_hwnd, IntPtr.Zero, true);
         _momentGuard.Stop();
         _momentGuard.Interval = TimeSpan.FromMilliseconds(moment.DurationMs + 500);
@@ -154,6 +161,8 @@ internal sealed partial class DrawerWindow
         if (_moment != moment || moment.Holds) return;
         _moment = null;
         ApplyRegion();
+        // The bots go back to their rest poses on screen.
+        Wake(redraw: true);
     }
 
     /// Jumps a moment to its end, as reduced motion does.
@@ -164,5 +173,6 @@ internal sealed partial class DrawerWindow
         _moment = null;
         _afterMoment = null;
         ApplyRegion();
+        Wake(redraw: true);
     }
 }

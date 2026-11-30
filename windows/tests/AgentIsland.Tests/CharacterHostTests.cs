@@ -73,7 +73,7 @@ public static class CharacterHostTests
     }
 
     /// The engines as shipped, found from the test binaries up to the repo.
-    private static string EngineDirectory()
+    internal static string EngineDirectory()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
         {

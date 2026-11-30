@@ -163,12 +163,12 @@ internal sealed partial class DrawerWindow
         if (_away || !_shown) return;
         if (_reducedMotion && cue is not ("ask" or "alert")) return;
         var index = bot.Index;
-        _commands.Enqueue(() =>
+        Post(() =>
         {
             var shows = (cue, _slots[index].EngineState) is ("done", "finished") or ("ask", "asking") or ("alert", "approving") or ("error", "failed");
             if (shows) return;
             _engine?.Cue(index, cue);
-            _slots[index].NextStep = 0;
+            Stir(_slots[index], _clock.Elapsed.TotalSeconds);
         });
     }
 
@@ -191,11 +191,11 @@ internal sealed partial class DrawerWindow
         timer.Tick += (_, _) =>
         {
             var index = bot.Index;
-            _commands.Enqueue(() =>
+            Post(() =>
             {
                 if (DrawerLooks.HoldsStill(_slots[index].EngineState, _theme, _reducedMotion, _bots[index].Look)) return;
                 _engine?.Poke(index);
-                _slots[index].NextStep = 0;
+                Stir(_slots[index], _clock.Elapsed.TotalSeconds);
             });
         };
         return timer;

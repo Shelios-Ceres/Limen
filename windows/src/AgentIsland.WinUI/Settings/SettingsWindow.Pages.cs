@@ -149,7 +149,7 @@ internal sealed partial class SettingsWindow
 
         body.Children.Add(Section(L10n.Tr("Motion")));
         var rates = new[] { 0, 120, 60 };
-        body.Children.Add(Card(L10n.Tr("Frame rate while an agent works"), L10n.Tr("Calm characters always breathe at 30 fps"), "\uE916",
+        body.Children.Add(Card(L10n.Tr("Frame rate while an agent works"), L10n.Tr("Calm characters breathe at a steady low rate: 10 fps in Pixel, 30 fps in Classic"), "\uE916",
             Combo(new[] { L10n.Tr("Match the display"), L10n.TrFormat("{0} fps", 120), L10n.TrFormat("{0} fps", 60) },
                 Math.Max(0, Array.IndexOf(rates, store.FrameRate)),
                 index => store.FrameRate = rates[index])));

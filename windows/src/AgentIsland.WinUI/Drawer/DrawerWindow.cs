@@ -80,6 +80,12 @@ internal sealed partial class DrawerWindow : Window
         public string Hold = "idle";
         public string? Svg;
         public string? RenderedSvg;
+        // The SVG the last Draw showed for it (null for the fallback disc).
+        public string? DrawnSvg;
+        // A calm Pixel bot steps at the stir rate until then.
+        public double StirUntil;
+        // The interval of its last step, for the timed loop's grid.
+        public double Interval = 1 / DrawerPacing.PixelCalmFps;
         public CanvasRenderTarget? Rendered;
         public bool Gazing;
         public double LastStep;
@@ -153,6 +159,18 @@ internal sealed partial class DrawerWindow : Window
     private volatile bool _reducedMotion;
     private volatile int _activeCap;
     private int _pace = -1;
+    // The loop may run (Loop.SetLive); written on the UI thread.
+    private volatile bool _live;
+    // Set by Wake, taken by the loop: a timed frame is due now, and drawn whatever changed.
+    private int _wakeRequested;
+    private int _redraw;
+    // Steps a resting loop when its next character is due, or when woken.
+    private readonly System.Threading.Timer _wake;
+    private Drawn? _drawn;
+    // The canvas's size and DPI as the UI thread last heard of them.
+    private volatile CanvasMetrics? _metrics;
+    // The timed loop's grid (DrawerPacing.Grid), owned by the loop.
+    private double _grid = 1 / DrawerPacing.PixelCalmFps;
     private Win32.Screen? _screen;
     private bool _shown;
     private bool _away;
@@ -216,6 +234,7 @@ internal sealed partial class DrawerWindow : Window
         _shows = new PendingShow?[_slots.Length];
 
         SystemBackdrop = new TransparentBackdrop();
+        _wake = new System.Threading.Timer(OnWake);
         _canvas = new CanvasAnimatedControl
         {
             ClearColor = Microsoft.UI.Colors.Transparent,
@@ -224,6 +243,15 @@ internal sealed partial class DrawerWindow : Window
         };
         _canvas.Update += OnUpdate;
         _canvas.Draw += OnDraw;
+        _canvas.SizeChanged += (_, _) => UpdateMetrics();
+        _canvas.Loaded += (_, _) =>
+        {
+            if (_canvas.XamlRoot is not { } root) return;
+            TypedEventHandler<XamlRoot, XamlRootChangedEventArgs> changed = (_, _) => UpdateMetrics();
+            root.Changed += changed;
+            _subscriptions.Add(() => root.Changed -= changed);
+            UpdateMetrics();
+        };
         _root.Children.Add(_canvas);
         _card = new HoverCard(_root);
         Content = _root;
@@ -360,9 +388,21 @@ internal sealed partial class DrawerWindow : Window
         _card.Dispose();
         Hush();
         _subscriptions.Dispose();
+        _live = false;
+        _wake.Dispose();
         _canvas.Paused = true;
         _canvas.RemoveFromVisualTree();
         Close();
+    }
+
+    /// A new size or display scale: a resting loop draws the frame again once it is in place.
+    private void UpdateMetrics()
+    {
+        if (_closed || _canvas.XamlRoot is not { } root) return;
+        var metrics = new CanvasMetrics(_canvas.ActualWidth, _canvas.ActualHeight, (float)(96 * root.RasterizationScale));
+        if (_metrics is { } last && last.Matches(metrics)) return;
+        _metrics = metrics;
+        Wake(redraw: true);
     }
 
     private uint SwatchOf(Bot bot) => DrawerLooks.Swatch(bot.Provider, _theme);

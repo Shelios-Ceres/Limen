@@ -51,6 +51,8 @@ internal sealed partial class DrawerWindow
         if (_laidOut is { } last && last.Shown.SequenceEqual(plan.Shown) && last.Rect.Equals(plan.Rect)
             && last.Side == plan.Side && last.Scale == plan.Scale && (_moment is not null || actual.Equals(plan.Rect)))
         {
+            // A display change can leave the plan as it was and still want the frame again.
+            Wake(redraw: true);
             RefreshCard();
             return;
         }
@@ -214,9 +216,12 @@ internal sealed partial class DrawerWindow
 
     private void Publish(int x, int y, double scale)
     {
+        var rescaled = scale != _scene.Scale;
         _scene = new Scene(
             _bots.Where(b => b.Visible).Select(b => (b.Index, (float)b.Bounds.X, (float)b.Bounds.Y)).ToArray(),
             x, y, scale);
+        // Only where the bots sit in the window, or the scale, changes the frame; a move alone does not.
+        Wake(redraw: rescaled);
     }
 
     /// The monitor's work area in the window's DIPs.

@@ -24,6 +24,10 @@ public static class Program
         {
             return BigScan(args.Length > 1 ? args[1] : "", args.Length > 2 && int.TryParse(args[2], out var rounds) ? rounds : 5);
         }
+        if (args.Length > 0 && args[0] == "drawerbench")
+        {
+            return DrawerBench.Run(args.Length > 1 && double.TryParse(args[1], System.Globalization.CultureInfo.InvariantCulture, out var benchSeconds) ? benchSeconds : 180);
+        }
         if (args.Length > 0 && args[0] == "kimiwork")
         {
             return KimiWorkLive();
@@ -209,6 +213,7 @@ public static class Program
                 ("ClassicThemeTests", ClassicThemeTests.RunAll, null),
                 ("SharedSubscriptionTests", SharedSubscriptionTests.RunAll, null),
                 ("DrawerPlacementTests", DrawerPlacementTests.RunAll, null),
+                ("DrawerPacingTests", DrawerPacingTests.RunAll, null),
                 ("SecurityGuardTests", SecurityGuardTests.RunAll, "starts cmd.exe"),
                 ("FormattingTests", FormattingTests.RunAll, null),
                 ("AppDataMigrationTests", AppDataMigrationTests.RunAll, null),

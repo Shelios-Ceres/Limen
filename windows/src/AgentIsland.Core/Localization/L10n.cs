@@ -349,7 +349,9 @@ public static class L10n
         ["Closes the drawer and the tray icon"] = "关闭抽屉和托盘图标",
         ["Estimated at API list prices from this computer's session logs — not a bill."] = "按 API 公开价格，根据本机会话日志估算——不是账单。",
         ["Frame rate while an agent works"] = "智能体工作时的帧率",
+        // Mac 端的设置页仍用这条（macos/app/Sources/SettingsStore.swift、SettingsViews.swift）。
         ["Calm characters always breathe at 30 fps"] = "空闲的角色始终以 30 fps 呼吸",
+        ["Calm characters breathe at a steady low rate: 10 fps in Pixel, 30 fps in Classic"] = "空闲的角色以固定的低帧率呼吸：像素 10 fps，经典 30 fps",
         ["Match the display"] = "跟随显示器刷新率",
         ["{0} fps"] = "{0} fps",
         ["Save battery"] = "省电",
