@@ -114,7 +114,9 @@ public sealed class ActivityMonitor : INotifyPropertyChanged
     // Held so the file watchers it owns stay alive (dropping it would let the
     // GC stop them), and so the poll can watch roots that appear later.
     private TranscriptEventStream? _eventStream;
-    private DateTimeOffset _lastEventKick = DateTimeOffset.MinValue;
+    // Environment.TickCount64 when the last scan ended: a monotonic clock, so a
+    // system clock set back cannot hold scans off for as long as it moved.
+    private long? _lastScanEnded;
     private bool _kickPending;
     private bool _scanInFlight;
     private bool _rescanQueued;
@@ -129,52 +131,58 @@ public sealed class ActivityMonitor : INotifyPropertyChanged
         _timer.Tick += (_, _) =>
         {
             _eventStream?.WatchNewRoots();
-            Tick();
+            ScanSoon();
         };
         _timer.Start();
 
         var stream = new TranscriptEventStream(() =>
         {
             // File events arrive on watcher threads; hop to the UI thread.
-            UiThread.Post(EventKick);
+            UiThread.Post(ScanSoon);
         });
         stream.Start();
         _eventStream = stream;
     }
 
-    /// Minimum spacing between event-driven full scans. A marathon session
-    /// (this repo's own development sessions hit 70MB+) writes its
-    /// transcript several times a second, and at the old 0.5s spacing the
-    /// monitor burned ~45% of a core purely on directory enumeration + a
-    /// thousand stats per sweep. 2s keeps the your-turn state inside the
-    /// "it just finished" moment (macOS lands at ~1.2s) at a quarter of
-    /// the scan bill; the 6s timer still backstops missed events.
-    private static readonly TimeSpan EventKickSpacing = TimeSpan.FromSeconds(2);
+    /// Minimum spacing between full scans, counted from the end of the last
+    /// one, whatever asked for the next: a file event, the 6s timer, or a
+    /// change that landed mid-scan. A marathon session (this repo's own
+    /// development sessions hit 70MB+) writes its transcript several times a
+    /// second, and at the old 0.5s spacing the monitor burned ~45% of a core
+    /// purely on directory enumeration + a thousand stats per sweep. 2s keeps
+    /// the your-turn state inside the "it just finished" moment (macOS lands
+    /// at ~1.2s). Before 2026-12-01 only file events honoured it: the timer
+    /// and the mid-scan follow-up did not, and scans often came 0.7–1.3s
+    /// apart. Test seam: tests set it to zero.
+    internal TimeSpan MinScanGap { get; set; } = TimeSpan.FromSeconds(2);
 
-    private void EventKick()
+    /// Asks for a scan: now if the last one ended MinScanGap ago, else one
+    /// deferred scan at that mark (never more than one waiting). A request
+    /// that lands mid-scan queues the follow-up, which goes through here too.
+    internal void ScanSoon()
     {
-        var now = DateTimeOffset.UtcNow;
-        var elapsed = now - _lastEventKick;
-        if (elapsed >= EventKickSpacing)
+        if (_scanInFlight)
         {
-            _lastEventKick = now;
+            _rescanQueued = true;
+            return;
+        }
+        var elapsed = _lastScanEnded is { } ended ? TimeSpan.FromMilliseconds(Environment.TickCount64 - ended) : TimeSpan.MaxValue;
+        if (elapsed >= MinScanGap)
+        {
             Tick();
             return;
         }
         if (_kickPending) return;
         _kickPending = true;
-        var delay = TimeSpan.FromSeconds(
-            Math.Max(EventKickSpacing.TotalSeconds - elapsed.TotalSeconds, 0.05));
         var trailing = new UiTimer
         {
-            Interval = delay,
+            Interval = TimeSpan.FromSeconds(Math.Max((MinScanGap - elapsed).TotalSeconds, 0.05)),
         };
         trailing.Tick += (_, _) =>
         {
             trailing.Dispose();
             _kickPending = false;
-            _lastEventKick = DateTimeOffset.UtcNow;
-            Tick();
+            ScanSoon();
         };
         trailing.Start();
     }
@@ -241,11 +249,12 @@ public sealed class ActivityMonitor : INotifyPropertyChanged
                 finally
                 {
                     _scanInFlight = false;
+                    _lastScanEnded = Environment.TickCount64;
                 }
                 if (_rescanQueued)
                 {
                     _rescanQueued = false;
-                    Tick();
+                    ScanSoon();
                 }
             }, UiThread.Scheduler);
     }

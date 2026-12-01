@@ -32,7 +32,66 @@ internal static class InternetStatus
         }
     }
 
+    /// A "connected" answer is reused this long. Asking means enumerating every
+    /// network adapter (and, on Windows, the network list manager): about
+    /// 12 ms of kernel time, once per activity scan, which ran every 2–6 s
+    /// (2026-12-01). Only "connected" is reused: a "not connected" is asked
+    /// again every time, so IsOffline's 15 s debounce still sees each check
+    /// and a return is seen on the next scan. A network change clears the
+    /// answer; a loss of internet behind a live link (the taskbar's globe)
+    /// raises no such event and shows within ReuseFor. Test seam.
+    internal static TimeSpan ReuseFor { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// Test seam: how the computer is asked.
+    internal static Func<bool> Ask { get; set; } = AskConnected;
+
+    private static long? _connectedAt;
+    // Bumped by ForgetCached, so an answer asked before a network change is not stored after it.
+    private static long _generation;
+    private static int _subscribed;
+
     internal static bool IsConnected()
+    {
+        Subscribe();
+        var now = Environment.TickCount64;
+        long generation;
+        lock (Gate)
+        {
+            if (_connectedAt is { } at && now - at < (long)ReuseFor.TotalMilliseconds) return true;
+            generation = _generation;
+        }
+        var connected = Ask();
+        lock (Gate)
+        {
+            if (generation == _generation) _connectedAt = connected ? now : null;
+        }
+        return connected;
+    }
+
+    internal static void ForgetCached()
+    {
+        lock (Gate)
+        {
+            _connectedAt = null;
+            _generation++;
+        }
+    }
+
+    private static void Subscribe()
+    {
+        if (Interlocked.Exchange(ref _subscribed, 1) == 1) return;
+        try
+        {
+            NetworkChange.NetworkAvailabilityChanged += (_, _) => ForgetCached();
+            NetworkChange.NetworkAddressChanged += (_, _) => ForgetCached();
+        }
+        catch
+        {
+            // Without the events the cache still expires after ReuseFor.
+        }
+    }
+
+    private static bool AskConnected()
     {
         try
         {

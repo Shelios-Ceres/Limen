@@ -47,6 +47,10 @@ public static class ActivityMonitorScanTests
             Console.WriteLine("PASS activity monitor: a change to the waiting list is announced even when the state stays");
             WatchesRootsThatAppearLater();
             Console.WriteLine("PASS event stream: a folder that appears after start is watched from the next poll");
+            ScansAreSpaced();
+            Console.WriteLine("PASS activity monitor: every scan request waits for the gap after the last scan, and only one waits");
+            InternetAnswerIsReused();
+            Console.WriteLine("PASS internet status: the answer is reused for a while, and a network change asks again");
             Console.WriteLine("ActivityMonitorScanTests GREEN");
         }
         finally
@@ -174,6 +178,101 @@ public static class ActivityMonitorScanTests
         {
             stream.Dispose();
             Directory.Delete(home, recursive: true);
+        }
+    }
+
+    /// 定时扫描、文件变化和扫描中途来的请求都走 ScanSoon：离上一次扫描结束不满间隔就延后，
+    /// 同一时间最多一个在等（2026-12-01 之前只有文件变化受间隔约束，实测常常不到 1 秒就扫一次）。
+    private static void ScansAreSpaced()
+    {
+        var count = 0;
+        var monitor = new ActivityMonitor
+        {
+            Scanner = (_, _) => { Interlocked.Increment(ref count); return new List<ScannedSession>(); },
+            GoneProcesses = () => new HashSet<TriggerTool>(),
+            GoneDesktopApps = () => new HashSet<TriggerTool>(),
+            MinScanGap = TimeSpan.FromMilliseconds(800),
+        };
+        Scan(monitor);
+        Expect(count, 1);
+        var asked = DateTime.UtcNow;
+        monitor.ScanSoon();
+        monitor.ScanSoon();
+        Thread.Sleep(300);
+        Expect(Volatile.Read(ref count), 1);
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (Volatile.Read(ref count) < 2 && DateTime.UtcNow < deadline) Thread.Sleep(20);
+        Expect(Volatile.Read(ref count), 2);
+        Expect(DateTime.UtcNow - asked >= TimeSpan.FromMilliseconds(500), "the deferred scan waited for the gap");
+        // 两个请求只换来一次延后的扫描。
+        monitor.LastScan?.GetAwaiter().GetResult();
+        Thread.Sleep(1200);
+        Expect(Volatile.Read(ref count), 2);
+        // 间隔过了，请求立刻扫。
+        monitor.ScanSoon();
+        monitor.LastScan?.GetAwaiter().GetResult();
+        Expect(Volatile.Read(ref count), 3);
+
+        // 扫描进行中来的请求：一定补扫一次，而且在这次扫描结束、隔满间隔之后。
+        using var gate = new ManualResetEventSlim(false);
+        var blocking = new ActivityMonitor
+        {
+            Scanner = (_, _) => { gate.Wait(TimeSpan.FromSeconds(5)); Interlocked.Increment(ref count); return new List<ScannedSession>(); },
+            GoneProcesses = () => new HashSet<TriggerTool>(),
+            GoneDesktopApps = () => new HashSet<TriggerTool>(),
+            MinScanGap = TimeSpan.FromMilliseconds(600),
+        };
+        count = 0;
+        blocking.ScanSoon();
+        blocking.ScanSoon();
+        gate.Set();
+        blocking.LastScan!.GetAwaiter().GetResult();
+        var ended = DateTime.UtcNow;
+        Expect(Volatile.Read(ref count), 1);
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        while (Volatile.Read(ref count) < 2 && DateTime.UtcNow < deadline) Thread.Sleep(20);
+        Expect(Volatile.Read(ref count), 2);
+        Expect(DateTime.UtcNow - ended >= TimeSpan.FromMilliseconds(400), "the follow-up waited for the gap");
+    }
+
+    private static void InternetAnswerIsReused()
+    {
+        var previousAsk = InternetStatus.Ask;
+        var previousReuse = InternetStatus.ReuseFor;
+        var asks = 0;
+        try
+        {
+            InternetStatus.Ask = () => { asks++; return true; };
+            InternetStatus.ReuseFor = TimeSpan.FromMinutes(5);
+            InternetStatus.ForgetCached();
+            Expect(InternetStatus.IsConnected(), true);
+            Expect(InternetStatus.IsConnected(), true);
+            Expect(asks, 1);
+            // 网络变了（事件里清缓存）：下一次重新问。
+            InternetStatus.ForgetCached();
+            InternetStatus.Ask = () => { asks++; return false; };
+            Expect(InternetStatus.IsConnected(), false);
+            Expect(asks, 2);
+            // “没联网”不缓存：每次都重新问，15 秒的离线防抖照常看到每一次检测，恢复也在下一次就看到。
+            Expect(InternetStatus.IsConnected(), false);
+            Expect(asks, 3);
+            InternetStatus.Ask = () => { asks++; return true; };
+            Expect(InternetStatus.IsConnected(), true);
+            Expect(asks, 4);
+            // 问的过程中网络变了：这次的答案不留下。
+            InternetStatus.ForgetCached();
+            InternetStatus.Ask = () => { asks++; InternetStatus.ForgetCached(); return true; };
+            Expect(InternetStatus.IsConnected(), true);
+            InternetStatus.Ask = () => { asks++; return true; };
+            var before = asks;
+            InternetStatus.IsConnected();
+            Expect(asks, before + 1);
+        }
+        finally
+        {
+            InternetStatus.Ask = previousAsk;
+            InternetStatus.ReuseFor = previousReuse;
+            InternetStatus.ForgetCached();
         }
     }
 
