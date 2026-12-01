@@ -60,21 +60,80 @@ public static partial class SessionScanner
 
     /// Recursively lists matching files, surviving a subdirectory that is
     /// inaccessible OR deleted mid-walk (Claude Code rotates project folders).
-    /// A plain EnumerateFiles(AllDirectories) throws DURING iteration — outside
-    /// any try around the call — which used to fault the whole scan and, with
-    /// it, every agent's state. Skips reparse points to avoid symlink loops.
+    /// Skips reparse points (files and folders) to avoid symlink loops, and
+    /// walks breadth first, each folder in the order the file system lists it,
+    /// as Directory.EnumerateFiles does.
+    ///
+    /// Each folder's listing is kept until the folder's own write time moves
+    /// (it does when an entry is added, removed or renamed in it), so a scan
+    /// costs one stat per folder instead of re-reading every listing: the
+    /// session trees hold thousands of files and are walked every few seconds
+    /// (2026-12-01: about 21 000 file-system calls a scan before this).
     internal static List<string> SafeEnumerateFiles(string root, string pattern)
     {
         var result = new List<string>();
-        var options = new EnumerationOptions
+        var pending = new Queue<string>();
+        pending.Enqueue(root);
+        while (pending.Count > 0)
         {
-            RecurseSubdirectories = true,
-            IgnoreInaccessible = true,
-            AttributesToSkip = FileAttributes.ReparsePoint,
-        };
+            if (ListingOf(pending.Dequeue()) is not { } listing) continue;
+            foreach (var entry in listing.Entries)
+            {
+                if (entry.Reparse) continue;
+                if (entry.Directory) pending.Enqueue(entry.Path);
+                else if (System.IO.Enumeration.FileSystemName.MatchesSimpleExpression(pattern, Path.GetFileName(entry.Path), ignoreCase: !OperatingSystem.IsLinux())) result.Add(entry.Path);
+            }
+        }
+        return result;
+    }
+
+    /// Immediate subdirectories only, tolerating a missing root and a
+    /// directory that vanishes mid-walk (Grok and Kimi Code both rotate their
+    /// per-project folders while the monitor is running). Reparse points are
+    /// listed, as Directory.EnumerateDirectories lists them.
+    internal static List<string> SafeEnumerateDirectories(string root) =>
+        ListingOf(root) is { } listing
+            ? listing.Entries.Where(entry => entry.Directory).Select(entry => entry.Path).ToList()
+            : new List<string>();
+
+    internal sealed record FolderEntry(string Path, bool Directory, bool Reparse);
+
+    /// Settled: the folder's write time was already RacyWindow old when it was
+    /// listed. A newer one is not trusted: the clock that stamps folders ticks
+    /// in 1–15 ms steps, so a second entry made in the same tick as the first
+    /// leaves the time unchanged, and a listing taken between the two would hide
+    /// the second for good (git's "racy timestamp" problem).
+    internal sealed record FolderListing(long Stamp, bool Settled, FolderEntry[] Entries);
+
+    private static readonly TimeSpan RacyWindow = TimeSpan.FromSeconds(2);
+
+    private static readonly ScanCache<FolderListing> Listings = new(bound: 50_000);
+
+    /// A folder's entries, hidden ones included; null for a missing or
+    /// unreadable folder. Read again only when the folder's write time moved.
+    internal static FolderListing? ListingOf(string folder)
+    {
+        long stamp;
+        bool settled;
         try
         {
-            using var walker = Directory.EnumerateFiles(root, pattern, options).GetEnumerator();
+            var info = new DirectoryInfo(folder);
+            if (!info.Exists) return null;
+            stamp = info.LastWriteTimeUtc.Ticks;
+            // A junction or symlink carries its own time, not its target's: its listing is never trusted.
+            settled = (info.Attributes & FileAttributes.ReparsePoint) == 0 && DateTime.UtcNow - info.LastWriteTimeUtc >= RacyWindow;
+        }
+        catch
+        {
+            return null;
+        }
+        if (Listings.TryGet(folder, out var known) && known.Stamp == stamp && known.Settled) return known;
+        var entries = new List<FolderEntry>();
+        try
+        {
+            // Not IgnoreInaccessible: a folder that cannot be read must fail here, not list as empty and be remembered so.
+            var options = new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = 0 };
+            using var walker = new DirectoryInfo(folder).EnumerateFileSystemInfos("*", options).GetEnumerator();
             while (true)
             {
                 try
@@ -83,33 +142,21 @@ public static partial class SessionScanner
                 }
                 catch
                 {
-                    // A directory vanished or turned unreadable mid-walk —
-                    // stop cleanly and keep what we already gathered.
-                    break;
+                    // The folder vanished or turned unreadable mid-listing: keep
+                    // what was read, but do not remember a partial listing.
+                    return new FolderListing(stamp, false, entries.ToArray());
                 }
-                result.Add(walker.Current);
+                var item = walker.Current;
+                entries.Add(new FolderEntry(item.FullName, item is DirectoryInfo, (item.Attributes & FileAttributes.ReparsePoint) != 0));
             }
         }
         catch
         {
+            return null;
         }
-        return result;
-    }
-
-    /// Immediate subdirectories only, tolerating a missing root and a
-    /// directory that vanishes mid-walk (Grok and Kimi Code both rotate their
-    /// per-project folders while the monitor is running).
-    internal static List<string> SafeEnumerateDirectories(string root)
-    {
-        try
-        {
-            if (!Directory.Exists(root)) return new List<string>();
-            return Directory.EnumerateDirectories(root).ToList();
-        }
-        catch
-        {
-            return new List<string>();
-        }
+        var listing = new FolderListing(stamp, settled, entries.ToArray());
+        Listings.Set(folder, listing);
+        return listing;
     }
 
     // MARK: - State machine
@@ -256,6 +303,8 @@ public static partial class SessionScanner
         AntigravityTitles.Clear();
         AntigravityCalls.Clear();
         AntigravitySubFiles.Clear();
+        Listings.Clear();
+        ColdLogs.Clear();
         AntigravityHistories.Clear();
         GrokTitles.Clear();
         _codexTitles = new("", new());
@@ -322,6 +371,11 @@ public static partial class SessionScanner
         public void Clear()
         {
             lock (_entries) _entries.Clear();
+        }
+
+        public void Remove(string key)
+        {
+            lock (_entries) _entries.Remove(key);
         }
     }
 

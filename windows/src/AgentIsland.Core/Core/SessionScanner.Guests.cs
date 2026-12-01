@@ -206,13 +206,29 @@ public static partial class SessionScanner
     /// working or waiting on the user, so it is not even opened.
     private static readonly TimeSpan RecentWindow = TimeSpan.FromDays(1);
 
+    /// A log found older than RecentWindow is looked at again only
+    /// this often: the guest trees hold hundreds of sessions nobody has touched
+    /// in days, and stat-ing each of them every few seconds was a large part of
+    /// the scan's file-system calls (2026-12-01). A session that comes back to
+    /// life shows within this long.
+    internal static TimeSpan ColdRecheck { get; set; } = TimeSpan.FromSeconds(60);
+
+    private static readonly ScanCache<long> ColdLogs = new(bound: 50_000);
+
     /// One stat answers both whether the log exists and how old it is.
     private static bool IsRecent(string path, DateTimeOffset now)
     {
+        var tick = Environment.TickCount64;
+        if (ColdLogs.TryGet(path, out var checkedAt) && tick - checkedAt < (long)ColdRecheck.TotalMilliseconds) return false;
         try
         {
             var info = new FileInfo(path);
-            return info.Exists && now - new DateTimeOffset(info.LastWriteTimeUtc) <= RecentWindow;
+            var recent = info.Exists && now - new DateTimeOffset(info.LastWriteTimeUtc) <= RecentWindow;
+            // Only a log that is there and old is cold. A missing one is looked at every
+            // scan: a new session's folder is made before its log (Kimi: up to half a second).
+            if (info.Exists && !recent) ColdLogs.Set(path, tick);
+            else ColdLogs.Remove(path);
+            return recent;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

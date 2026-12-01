@@ -180,6 +180,7 @@ public static class Program
                 ("KimiWorkTests", KimiWorkTests.RunAll, null),
                 ("AntigravityCursorTests", AntigravityCursorTests.RunAll, null),
                 ("AntigravityWatchTests", AntigravityWatchTests.RunAll, null),
+                ("ScanCacheTests", ScanCacheTests.RunAll, null),
                 ("ProcessHelperTests", ProcessHelperTests.RunAll, null),
                 ("SubagentFilterTests", SubagentFilterTests.RunAll, null),
                 ("GrokTurnStateTests", GrokTurnStateTests.RunAll, null),
