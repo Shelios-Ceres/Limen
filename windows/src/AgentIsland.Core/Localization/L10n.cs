@@ -530,6 +530,7 @@ public static class L10n
         ["5h (card)"] = "5h",
         ["Wk"] = "周",
         ["Cache"] = "缓存",
+        ["Average over the last 5 minutes of work"] = "近 5 分钟干活时的平均输出速度",
         ["syncing"] = "同步中",
         ["Total"] = "合计",
         ["{0} need you"] = "{0} 个在等你",

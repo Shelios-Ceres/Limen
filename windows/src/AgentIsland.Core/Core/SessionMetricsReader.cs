@@ -14,6 +14,9 @@ internal abstract class MetricsParser
 
     public DateTimeOffset? LastOutputAt { get; protected set; }
 
+    /// 不按单次请求、按一段时间平均出来的速度（只有 Antigravity 有）；null 时用 SessionMetrics.Compute 的单次速度。
+    public virtual double? AveragedSpeed => null;
+
     /// 参与计算的请求，旧的在前。
     public virtual IReadOnlyList<RequestSample> Recent => Samples;
 
@@ -248,8 +251,45 @@ internal sealed class KimiMetricsParser : MetricsParser
 /// 所以输入总数是两者之和。只算缓存率，不算速度：created_at 只精确到秒，每个步骤也只有这一个时间，
 /// 量不出请求是什么时候发出的。同一步骤重放的行按步骤号、时间和用量去重。
 /// 和 AntigravityLogReader 一样只认模型调用的行，值为 0 的计数可能省略不写，按 0 算。
+///
+/// 速度改用一段时间内的平均（用户 12/1 定）：最近一步往前 5 分钟内的步骤，输出合计 ÷ 有效时长。
+/// 有效时长是相邻两步间隔的累加；间隔超过 30 秒的当作停顿，那一步的时间和输出都不算。不足 3 步或有效时长不足 30 秒不出数。
+/// 秒级时间戳的误差在这么长的窗口里可以忽略。两步之间也包括工具运行的时间，所以它是“干活时每秒
+/// 平均产出多少 token”，不是单次生成速度；卡上写“约 … tok/s（5 分钟均值）”。实测见 notes/agy-speed-window-20261201.md。
 internal sealed class AntigravityMetricsParser : MetricsParser
 {
+    internal static readonly TimeSpan SpeedWindow = TimeSpan.FromMinutes(5);
+    internal static readonly TimeSpan PauseAfter = TimeSpan.FromSeconds(30);
+    private const int MinSteps = 3;
+    private static readonly TimeSpan MinActive = TimeSpan.FromSeconds(30);
+
+    private readonly List<(DateTimeOffset At, long Output)> _steps = new();
+    // 已经记进 _steps 的步骤：Samples 只留最近 12 条，晚到的重放行要靠它挡住。
+    private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
+
+    public override double? AveragedSpeed
+    {
+        get
+        {
+            if (_steps.Count < MinSteps) return null;
+            var ordered = _steps.OrderBy(step => step.At).ToList();
+            var end = ordered[^1].At;
+            var window = ordered.Where(step => end - step.At <= SpeedWindow).ToList();
+            if (window.Count < MinSteps) return null;
+            double active = 0;
+            long output = 0;
+            for (var i = 1; i < window.Count; i++)
+            {
+                // 停顿之后的那一步，生成用了多久分不出来：时间和输出都不算，两边口径一致。
+                var gap = window[i].At - window[i - 1].At;
+                if (gap > PauseAfter) continue;
+                active += gap.TotalSeconds;
+                output += window[i].Output;
+            }
+            return active >= MinActive.TotalSeconds ? output / active : null;
+        }
+    }
+
     public override void Offer(ReadOnlyMemory<byte> line)
     {
         if (!Has(line, "\"input_tokens\""u8)) return;
@@ -265,9 +305,14 @@ internal sealed class AntigravityMetricsParser : MetricsParser
         var output = Math.Max(0, Jsonl.GetLong(root, "output_tokens") ?? 0);
         if (input == 0 && output == 0 && hit == 0) return;
         var key = $"{Jsonl.GetLong(root, "step_index")}|{at.ToUnixTimeSeconds()}|{input}|{hit}|{output}";
-        if (Samples.Any(sample => sample.Key == key)) return;
+        if (!_seen.Add(key)) return;
         Output(at);
         Add(Samples, new RequestSample(key, null, at, hit, input + hit, output, HasCache: true, Complete: true));
+        _steps.Add((at, output));
+        // 只留窗口里用得到的（最近一步往前多留一倍，乱序的行也够用）。
+        var newest = _steps.Max(step => step.At);
+        _steps.RemoveAll(step => newest - step.At > SpeedWindow * 2);
+        if (_seen.Count > 4096) _seen.Clear();
     }
 }
 
@@ -303,7 +348,8 @@ internal sealed class SessionMetricsFile
             var length = stream.Length;
             if (_parser is null || length < _offset || length - _offset > MaxCatchUp) Seed(stream, length);
             else Consume(stream, _offset, length, skipFirst: false);
-            return SessionMetrics.Compute(_parser!.Recent, _parser.LastOutputAt);
+            var metrics = SessionMetrics.Compute(_parser!.Recent, _parser.LastOutputAt);
+            return _parser.AveragedSpeed is { } averaged ? metrics with { Speed = averaged, SpeedAveraged = true } : metrics;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {

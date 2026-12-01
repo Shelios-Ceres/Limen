@@ -46,13 +46,13 @@ public sealed record StatusTaskRow(string Id, StatusRowKind Kind, int Depth, str
 
 /// 缓存率和速度，已经按 §4.3 判断过能显示的部分：CachePercent 是向下取整的 0–100，Speed 是写好的 tok/s
 /// 数字（41、1.2k）。两项至少有一项，都没有时行上就是 null，不写占位。
-public sealed record StatusMetrics(int? CachePercent, string? Speed)
+public sealed record StatusMetrics(int? CachePercent, string? Speed, bool SpeedAveraged = false)
 {
     /// 一个会话的读数按“现在”判断要不要显示：数据不足、速度太久没更新或低于 1 tok/s，都在 SessionMetrics.Shown 里。
     public static StatusMetrics? From(SessionMetrics? metrics, DateTimeOffset now)
     {
         if (metrics?.Shown(now) is not { } shown) return null;
-        return new StatusMetrics(shown.CachePercent, shown.Speed is { } speed ? SpeedText(speed) : null);
+        return new StatusMetrics(shown.CachePercent, shown.Speed is { } speed ? SpeedText(speed) : null, shown.Speed is not null && shown.SpeedAveraged);
     }
 
     /// 取整；1000 以上写 1.2k（一位小数，向下取）。

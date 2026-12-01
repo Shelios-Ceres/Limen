@@ -171,7 +171,8 @@ internal sealed partial class HoverCard
         var label = Part(L10n.Tr("Cache"), "TextFillColorTertiaryBrush", new Thickness(0, 0, 4, 0));
         var cache = Number("100%");
         var separator = Part("·", "TextFillColorTertiaryBrush", new Thickness(4, 0, 4, 0));
-        var speed = Number("999");
+        // 均值前面多一个“~”，最宽按 “~1.2k” 留位置。
+        var speed = Number(metrics.SpeedAveraged ? "~1.2k" : "999");
         var unit = Part("tok/s", "TextFillColorTertiaryBrush", new Thickness(4, 0, 0, 0));
         var line = new StackPanel { Orientation = Orientation.Horizontal };
         foreach (var part in new[] { label, cache, separator, speed, unit }) line.Children.Add(part);
@@ -185,7 +186,11 @@ internal sealed partial class HoverCard
         var cache = metrics.CachePercent is not null;
         var speed = metrics.Speed is not null;
         if (metrics.CachePercent is { } percent) parts.Cache.Text = percent + "%";
-        if (metrics.Speed is { } text) parts.Speed.Text = text;
+        // 一段时间的平均（Antigravity）写成 “~61 tok/s”，悬停说明是 5 分钟均值；卡上一行放不下更长的单位。
+        if (metrics.Speed is { } text) parts.Speed.Text = metrics.SpeedAveraged ? "~" + text : text;
+        var tip = metrics.SpeedAveraged ? L10n.Tr("Average over the last 5 minutes of work") : null;
+        ToolTipService.SetToolTip(parts.Speed, tip);
+        ToolTipService.SetToolTip(parts.Unit, tip);
         parts.Label.Visibility = parts.Cache.Visibility = cache ? Visibility.Visible : Visibility.Collapsed;
         parts.Speed.Visibility = parts.Unit.Visibility = speed ? Visibility.Visible : Visibility.Collapsed;
         parts.Separator.Visibility = cache && speed ? Visibility.Visible : Visibility.Collapsed;

@@ -29,6 +29,7 @@ public static class SessionMetricsTests
                 ("Codex: an old log with only token_count gives a cache rate and no speed", CodexLegacy),
                 ("Kimi: cache read over all input, time from llm.request to usage.record", KimiFormula),
                 ("Antigravity: cache read over input plus cache read, a replayed step once, and no speed", AntigravityFormula),
+                ("Antigravity: speed is the last five minutes' output over their working time, pauses over 30 s left out", AntigravityWindowSpeed),
                 ("fewer than two requests show nothing", TooFewRequests),
                 ("speed hides after thirty seconds without output, the cache rate stays, and under 1 tok/s is not shown", SpeedHides),
                 ("the cache rate rounds down, and 100 is only all hits", RoundsDown),
@@ -278,6 +279,60 @@ public static class SessionMetricsTests
         Expect(bare.Requests, 3);
         // 命中 300 / (100 + 100 + 400) = 50%。
         Expect(bare.CachePercent, 50);
+    }
+
+    private static void AntigravityWindowSpeed(string dir)
+    {
+        SessionMetrics Read(params string[] lines) =>
+            new SessionMetricsFile(Write(Directory.CreateDirectory(Path.Combine(dir, Guid.NewGuid().ToString("N"))).FullName, lines),
+                () => new AntigravityMetricsParser()).Update()!;
+
+        // 最近一步在 400 秒，窗口是 100–400：-200 那步在窗口外。100→300 停了 200 秒、320→380 停了 60 秒，
+        // 这两段连同停顿后那一步的输出都不算；算的是 300→309、309→320、380→400：有效 40 秒，输出 600 + 300 + 200 = 1100。
+        var speed = Read(
+            AgyStep(-200, 1, 100, 0, 9999),
+            AgyStep(100, 2, 100, 0, 9999),
+            AgyStep(300, 3, 100, 0, 400),
+            AgyStep(309, 4, 100, 0, 600),
+            AgyStep(320, 5, 100, 0, 300),
+            AgyStep(380, 6, 100, 0, 500),
+            AgyStep(400, 7, 100, 0, 200));
+        Expect(speed.SpeedAveraged, true);
+        Expect(Math.Abs(speed.Speed!.Value - 27.5) < 0.001, "window speed");
+        // 卡上写成整数，并标明是均值（卡片再加“~”和“5 分钟均值”）。
+        var shown = StatusMetrics.From(speed, T0.AddSeconds(400))!;
+        Expect(shown.Speed, "28");
+        Expect(shown.SpeedAveraged, true);
+
+        // 不足 3 步，或有效时长不足 30 秒：不出数。
+        Expect(Read(AgyStep(0, 1, 100, 0, 500), AgyStep(10, 2, 100, 0, 500)).Speed is null, "two steps give no speed");
+        Expect(Read(AgyStep(0, 1, 100, 0, 500), AgyStep(10, 2, 100, 0, 500), AgyStep(20, 3, 100, 0, 500)).Speed is null,
+            "twenty working seconds give no speed");
+        // 单次速度的会话（Claude）不是均值。
+        Expect(new SessionMetrics(50, 40, 3, T0).SpeedAveraged, false);
+
+        // 窗口过滤：每 20 秒一步连续干了 8 分钟，前 3 分钟每步输出 10000，之后每步 100。
+        // 最近 5 分钟只有每步 100 的那些：100 / 20 = 5 tok/s；不按窗口切就远大于此。
+        var busy = Enumerable.Range(0, 25).Select(i => AgyStep(i * 20, i + 1, 100, 0, i * 20 < 180 ? 10000 : 100)).ToArray();
+        Expect(Math.Abs(Read(busy).Speed!.Value - 5) < 0.001, "only the last five minutes count");
+
+        // 恰好 30 秒的间隔算干活；两步不够（有效 30 秒也不出数），三步就出数。
+        Expect(Read(AgyStep(0, 1, 100, 0, 600), AgyStep(30, 2, 100, 0, 600)).Speed is null, "two steps are too few");
+        Expect(Math.Abs(Read(AgyStep(0, 1, 100, 0, 600), AgyStep(30, 2, 100, 0, 600), AgyStep(60, 3, 100, 0, 600)).Speed!.Value - 20) < 0.001,
+            "a gap of exactly 30 s is work");
+
+        // 增量读取：先两步，再追加两步，速度按四步算。
+        var growing = Write(Directory.CreateDirectory(Path.Combine(dir, "growing")).FullName, AgyStep(0, 1, 100, 0, 300), AgyStep(10, 2, 100, 0, 300));
+        var file = new SessionMetricsFile(growing, () => new AntigravityMetricsParser());
+        Expect(file.Update()!.Speed is null, "not enough yet");
+        Append(growing, AgyStep(25, 3, 100, 0, 300), AgyStep(40, 4, 100, 0, 300));
+        Expect(Math.Abs(file.Update()!.Speed!.Value - 900.0 / 40) < 0.001, "appended steps join the window");
+
+        // 均值 2 分钟没新输出才藏（一步常常隔 30 秒以上才写）；单次速度仍是 30 秒。
+        var averaged = new SessionMetrics(50, 40, 3, T0, SpeedAveraged: true);
+        Expect(averaged.Shown(T0.AddSeconds(90))!.Speed, 40.0);
+        Expect(averaged.Shown(T0.AddSeconds(150))!.Speed is null, "averaged speed hides after two minutes");
+        Expect(new SessionMetrics(50, 40, 3, T0).Shown(T0.AddSeconds(45))!.Speed is null, "a single-reply speed still hides after 30 s");
     }
 
     // MARK: - what shows

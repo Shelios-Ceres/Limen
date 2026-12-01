@@ -11,7 +11,9 @@ public sealed record RequestSample(
 
 /// 一个会话此刻的缓存率和输出速度（设计稿 §4）。数字最多每 5 秒重算一次，显示时再按“现在”判断要不要藏。
 /// CachePercent 是 0–100 的整数，向下取整；Speed 是 tok/s。
-public sealed record SessionMetrics(int? CachePercent, double? Speed, int Requests, DateTimeOffset? LastOutputAt)
+/// SpeedAveraged：Speed 不是单次回复的速度，而是一段时间内的平均（Antigravity：近 5 分钟，见 AntigravityMetricsParser），
+/// 卡上要和单次速度区分开写。
+public sealed record SessionMetrics(int? CachePercent, double? Speed, int Requests, DateTimeOffset? LastOutputAt, bool SpeedAveraged = false)
 {
     /// 缓存率取最近几次请求（用户 11/26 定：5 次）。
     public const int CacheWindow = 5;
@@ -55,10 +57,15 @@ public sealed record SessionMetrics(int? CachePercent, double? Speed, int Reques
 
     /// 按 §4.3 能显示的部分；两项都不显示就返回 null（整组隐藏，不写占位）。
     /// 主对话在等你、出错、空闲时不显示，那是调用方按状态判断的。
+    /// 均值（Antigravity）的速度新鲜度：它的一步常常隔 30 秒以上才写一行（跑工具、长生成），
+    /// 按 SpeedFreshFor 会在回合中途一闪一闪；均值本身覆盖 5 分钟，2 分钟没有新输出才藏。
+    public static readonly TimeSpan AveragedSpeedFreshFor = TimeSpan.FromMinutes(2);
+
     public SessionMetrics? Shown(DateTimeOffset now)
     {
         if (Requests < MinRequests) return null;
-        var speed = Speed is { } s && s >= MinSpeed && LastOutputAt is { } at && now - at <= SpeedFreshFor ? s : (double?)null;
+        var fresh = SpeedAveraged ? AveragedSpeedFreshFor : SpeedFreshFor;
+        var speed = Speed is { } s && s >= MinSpeed && LastOutputAt is { } at && now - at <= fresh ? s : (double?)null;
         return CachePercent is null && speed is null ? null : this with { Speed = speed };
     }
 }
