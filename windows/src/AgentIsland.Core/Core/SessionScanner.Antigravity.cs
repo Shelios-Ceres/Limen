@@ -473,36 +473,72 @@ public static partial class SessionScanner
         return null;
     }
 
-    private static readonly ScanCache<string> AntigravityTitles = new();
+    /// Stamp 为 null：结论不会再变（找到了标题，或者开头的 40 行或 TitleBytes 已经读满仍没有）；
+    /// 否则是读的时候文件的戳，文件变了才重读。
+    private static readonly ScanCache<(string? Stamp, string? Title)> AntigravityTitles = new();
+
+    /// 开头最多读这么多字节找标题。结论缓存后只读一次，但开头几行可能带很长的工具输出，不能没有上限。
+    /// （2026-12-01 实测：没找到标题时不缓存，每次扫描都重读开头，这是 agy 扫描读盘的大头。）
+    private const int TitleBytes = 2 * 1024 * 1024;
+    private const int TitleLines = 40;
 
     /// The first user message, unwrapped from the `<USER_REQUEST>` envelope
     /// the CLI writes — the fallback when the summaries table has no row
     /// yet (it is written asynchronously). The transcript only grows, so a
-    /// title once found holds.
+    /// title once found holds, and so does "none in the first lines" once
+    /// those lines are all there; a short transcript is read again only after it changed.
     internal static string? AntigravityTitle(string path)
     {
-        if (AntigravityTitles.TryGet(path, out var known)) return known;
+        var stamp = FileStamp(path);
+        if (AntigravityTitles.TryGet(path, out var known) && (known.Stamp is null || known.Stamp == stamp)) return known.Title;
         string? title = null;
+        var settled = false;
         try
         {
             using var stream = SharedFile.Open(path);
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            for (var i = 0; i < 40 && reader.ReadLine() is { } line; i++)
+            // 分块读，找到标题就停：多数对话的第一条用户输入就在第一行。
+            var pending = new MemoryStream();
+            var chunk = new byte[64 * 1024];
+            var total = 0;
+            var lines = 0;
+            var atStart = true;
+            while (title is null && lines < TitleLines && total < TitleBytes)
             {
-                using var doc = Jsonl.TryParseLine(line);
-                if (doc is null) continue;
-                if (Jsonl.GetString(doc.RootElement, "type") != "USER_INPUT") continue;
-                if (Jsonl.GetString(doc.RootElement, "content") is not { Length: > 0 } content) continue;
-                title = AntigravityRequestText(content);
-                break;
+                var read = stream.Read(chunk, 0, Math.Min(chunk.Length, TitleBytes - total));
+                if (read <= 0) break;
+                total += read;
+                pending.Write(chunk, 0, read);
+                var data = pending.GetBuffer().AsSpan(0, (int)pending.Length);
+                if (atStart && data.Length >= 3)
+                {
+                    // StreamReader 原来会去掉 UTF-8 BOM。
+                    if (data[0] == 0xEF && data[1] == 0xBB && data[2] == 0xBF) data = data[3..];
+                    atStart = false;
+                }
+                // 没有换行的尾巴是半行（还在写，或者被字节上限截断），留到下一块。
+                while (title is null && lines < TitleLines && data.IndexOf((byte)'\n') is var newline and >= 0)
+                {
+                    lines++;
+                    var line = Encoding.UTF8.GetString(data[..newline]).TrimEnd('\r');
+                    data = data[(newline + 1)..];
+                    using var doc = Jsonl.TryParseLine(line);
+                    if (doc is null) continue;
+                    if (Jsonl.GetString(doc.RootElement, "type") != "USER_INPUT") continue;
+                    if (Jsonl.GetString(doc.RootElement, "content") is not { Length: > 0 } content) continue;
+                    title = AntigravityRequestText(content);
+                }
+                var rest = data.ToArray();
+                pending.SetLength(0);
+                pending.Write(rest);
             }
+            settled = title is not null || lines >= TitleLines || total >= TitleBytes;
         }
         catch
         {
-            // Unreadable transcript — the id-prefix fallback covers it.
+            // Unreadable transcript — the id-prefix fallback covers it; not remembered, so the next scan tries again.
+            return null;
         }
-        if (title is null) return null;
-        AntigravityTitles.Set(path, title);
+        AntigravityTitles.Set(path, (settled ? null : stamp, title));
         return title;
     }
 

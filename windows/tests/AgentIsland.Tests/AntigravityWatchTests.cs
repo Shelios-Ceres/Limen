@@ -30,6 +30,7 @@ public static class AntigravityWatchTests
             ("no row or an unknown status leaves the transcript's reading", StatusUnknown),
             ("a prompt just sent is not undone by a db that has not caught up", StatusDbLag),
             ("rows, subagent files and the parent map are read from the files", ReadRowsAndSubagents),
+            ("a title not found is not looked for again until the transcript changes, and never past its first lines", TitleNotFoundIsRemembered),
             ("subagents hang under their parent and do not count as sessions or runs", ChildrenHangUnderParent),
             ("a question that ended the turn is a waiting prompt, an answer is a done turn", AskEndsTurn),
             ("a parent quiet behind its working subagents is still working", ParentBehindChildren),
@@ -231,6 +232,37 @@ public static class AntigravityWatchTests
 
     private static List<ScannedSession> Scan() =>
         SessionScanner.ScanAntigravity(Now, new Dictionary<string, DateTimeOffset>());
+
+    private static void TitleNotFoundIsRemembered()
+    {
+        using var world = new World();
+        var step = """{"type":"PLANNER_RESPONSE","source":"MODEL","content":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}""";
+        var ask = """{"type":"USER_INPUT","source":"USER_EXPLICIT","content":"<USER_REQUEST>\nfix the drawer\n</USER_REQUEST>"}""";
+        // 没变的文件不重读：把内容换成同样长度的用户输入、修改时间改回原样（文件戳不变），仍是上次的“没有”。
+        var shortPath = world.Transcript("eeeeeeee-0000-0000-0000-000000000006", step);
+        var written = File.GetLastWriteTimeUtc(shortPath);
+        Expect(SessionScanner.AntigravityTitle(shortPath) is null, "no title yet");
+        var same = """{"type":"USER_INPUT","content":"<USER_REQUEST>\nab\n</USER_REQUEST>"}""";
+        same = same.PadRight(step.Length, ' ');
+        Expect(same.Length, step.Length);
+        File.WriteAllText(shortPath, same + "\r\n");
+        File.SetLastWriteTimeUtc(shortPath, written);
+        Expect(SessionScanner.AntigravityTitle(shortPath) is null, "an unchanged stamp is not read again");
+        // 文件变了再找，就找到了；带 BOM 和 \r\n 也一样。
+        File.WriteAllText(shortPath, step + "\r\n" + ask + "\r\n", new System.Text.UTF8Encoding(true));
+        Expect(SessionScanner.AntigravityTitle(shortPath), "fix the drawer");
+        // 开头 40 行都没有：以后追加的用户输入不在开头，不再去找。
+        var longPath = world.Transcript("eeeeeeee-0000-0000-0000-000000000007", Enumerable.Repeat(step, 40).ToArray());
+        Expect(SessionScanner.AntigravityTitle(longPath) is null, "none in the first lines");
+        File.AppendAllText(longPath, ask + "\n");
+        Expect(SessionScanner.AntigravityTitle(longPath) is null, "settled");
+        // 末尾没有换行的半行不算：写完换行后才读到。
+        var halfPath = world.Transcript("eeeeeeee-0000-0000-0000-000000000008", step);
+        File.AppendAllText(halfPath, ask);
+        Expect(SessionScanner.AntigravityTitle(halfPath) is null, "a half line is not read");
+        File.AppendAllText(halfPath, "\n");
+        Expect(SessionScanner.AntigravityTitle(halfPath), "fix the drawer");
+    }
 
     private static void ReadRowsAndSubagents()
     {
