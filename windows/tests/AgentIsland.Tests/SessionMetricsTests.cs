@@ -28,6 +28,7 @@ public static class SessionMetricsTests
                 ("Codex: cached over input, token_usage_record by response id, started after the last tool output", CodexFormula),
                 ("Codex: an old log with only token_count gives a cache rate and no speed", CodexLegacy),
                 ("Kimi: cache read over all input, time from llm.request to usage.record", KimiFormula),
+                ("Antigravity: cache read over input plus cache read, a replayed step once, and no speed", AntigravityFormula),
                 ("fewer than two requests show nothing", TooFewRequests),
                 ("speed hides after thirty seconds without output, the cache rate stays, and under 1 tok/s is not shown", SpeedHides),
                 ("the cache rate rounds down, and 100 is only all hits", RoundsDown),
@@ -37,7 +38,7 @@ public static class SessionMetricsTests
                 ("the store recomputes a session at most every five seconds", Throttle),
                 ("a system clock set backwards does not freeze the readings", ClockRewind),
                 ("lines of one message without a requestId are counted once", NoRequestId),
-                ("only working sessions of Claude, Codex and Kimi are read", WorkingOnly),
+                ("only working sessions of Claude, Codex, Kimi and Antigravity are read", WorkingOnly),
                 ("card rows carry metrics on running main rows only, and the key holds presence, not numbers", RowsCarryMetrics),
             };
             foreach (var (name, test) in tests)
@@ -242,6 +243,43 @@ public static class SessionMetricsTests
         Expect(metrics.LastOutputAt, T0.AddSeconds(7));
     }
 
+    // MARK: - Antigravity lines
+
+    private static string AgyStep(double at, int step, long input, long read, long output, string type = "PLANNER_RESPONSE") =>
+        $$"""{"step_index":{{step}},"source":"{{(type == "CHECKPOINT" ? "SYSTEM" : "MODEL")}}","type":"{{type}}","status":"DONE","created_at":"{{T0.AddSeconds(at).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)}}","model":"gemini-4-neon-high","input_tokens":{{input}},"cache_read_tokens":{{read}},"output_tokens":{{output}},"thinking":"x","tool_calls":[]}""";
+
+    private static string AgyTool(double at, int step) =>
+        $$"""{"step_index":{{step}},"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"{{T0.AddSeconds(at).UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture)}}","content":"input_tokens is only text here"}""";
+
+    private static void AntigravityFormula(string dir)
+    {
+        var path = Write(dir,
+            AgyStep(0, 2, 3000, 30000, 400), AgyTool(5, 3),
+            AgyStep(9, 4, 2000, 34000, 600),
+            // 同一步骤重放的行只算一次。
+            AgyStep(9, 4, 2000, 34000, 600),
+            AgyStep(20, 6, 5000, 0, 100, "CHECKPOINT"));
+        var metrics = new SessionMetricsFile(path, () => new AntigravityMetricsParser()).Update()!;
+        // input_tokens 不含缓存：命中 64000 / (10000 + 64000) = 86.4%，向下取整 86。
+        Expect(metrics.CachePercent, 86);
+        Expect(metrics.Requests, 3);
+        // 时间戳只到秒、每步只有一个时间，不算速度。
+        Expect(metrics.Speed is null, "no speed for Antigravity");
+        Expect(metrics.LastOutputAt, T0.AddSeconds(20));
+        // 值为 0 的计数可能省略不写：没有 cache_read_tokens 的步骤按没命中算，缓存率是 0，不是没有。
+        // 正文里带 "input_tokens" 字样、但不是模型调用的行（这里是带引号的工具结果）不算。
+        var bare = new SessionMetricsFile(Write(Directory.CreateDirectory(Path.Combine(dir, "bare")).FullName,
+            """{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-27T12:00:00Z","input_tokens":100,"output_tokens":50}""",
+            """{"step_index":2,"source":"MODEL","type":"GENERIC","created_at":"2026-11-27T12:00:03Z","input_tokens":9000,"cache_read_tokens":9000,"output_tokens":5}""",
+            """{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-27T12:00:05Z","input_tokens":100,"output_tokens":50}""",
+            // 同一步骤号、用量不同（重试）算两次。
+            """{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-11-27T12:00:08Z","input_tokens":100,"cache_read_tokens":300,"output_tokens":60}"""),
+            () => new AntigravityMetricsParser()).Update()!;
+        Expect(bare.Requests, 3);
+        // 命中 300 / (100 + 100 + 400) = 50%。
+        Expect(bare.CachePercent, 50);
+    }
+
     // MARK: - what shows
 
     private static RequestSample Sample(int n, long hit, long total, long output, double seconds, bool cache = true) =>
@@ -388,8 +426,10 @@ public static class SessionMetricsTests
             Session("nopath", null),
             Session("zst", path + ".zst"),
         };
-        store.Refresh(sessions);
-        Expect(string.Join(",", store.Snapshot().Keys), "claude:work");
+        var agy = Write(Directory.CreateDirectory(Path.Combine(dir, "agy")).FullName,
+            AgyStep(0, 2, 3000, 30000, 400), AgyStep(9, 4, 2000, 34000, 600));
+        store.Refresh(sessions.Append(Session("agy", agy, tool: TriggerTool.Antigravity)).ToArray());
+        Expect(string.Join(",", store.Snapshot().Keys.OrderBy(key => key, StringComparer.Ordinal)), "antigravity:agy,claude:work");
         // 会话不在跑了，读数也撤掉。
         Expect(store.Refresh(new[] { Session("work", path, ActivityState.NeedsYou) }), "dropped");
         Expect(store.Snapshot().Count, 0);

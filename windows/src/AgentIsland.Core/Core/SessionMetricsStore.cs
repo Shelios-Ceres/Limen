@@ -3,8 +3,8 @@ namespace AgentIsland.Core;
 /// 各会话此刻的缓存率和速度，从本机日志的尾部算出来（只读本机文件，不发任何请求）。
 /// Refresh 在后台线程调（读文件不能占 UI 线程），每个会话最多每 Interval 重算一次；
 /// 悬浮卡在 UI 线程上只读 Snapshot，是一次字典拷贝。
-/// 只算在跑的 Claude、Codex、Kimi 会话：别的家日志里没有可用的缓存字段或耗时（Grok 按回合、秒级时间；
-/// agy 的字段没核实；Cursor 没有），等你、出错、空闲的会话卡上不显示，也就不读。
+/// 只算在跑的 Claude、Codex、Kimi、Antigravity 会话（Antigravity 只有缓存率：时间只到秒，量不出耗时）；
+/// 别的家日志里没有可用的缓存字段或耗时（Grok 按回合、秒级时间；Cursor 没有）。等你、出错、空闲的会话卡上不显示，也就不读。
 public sealed class SessionMetricsStore
 {
     public static readonly SessionMetricsStore Shared = new();
@@ -112,6 +112,7 @@ public sealed class SessionMetricsStore
             TriggerTool.Claude => () => new ClaudeMetricsParser(),
             TriggerTool.Codex => () => new CodexMetricsParser(),
             TriggerTool.Kimi => () => new KimiMetricsParser(),
+            TriggerTool.Antigravity => () => new AntigravityMetricsParser(),
             _ => null,
         };
     }

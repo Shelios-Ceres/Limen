@@ -243,6 +243,34 @@ internal sealed class KimiMetricsParser : MetricsParser
     }
 }
 
+/// Antigravity：每个模型步骤（PLANNER_RESPONSE，压缩上下文时是 CHECKPOINT）写一行，带 input_tokens、
+/// cache_read_tokens 和 output_tokens。input_tokens 只是没命中缓存的那部分（实测 cache_read 常是 input 的十倍），
+/// 所以输入总数是两者之和。只算缓存率，不算速度：created_at 只精确到秒，每个步骤也只有这一个时间，
+/// 量不出请求是什么时候发出的。同一步骤重放的行按步骤号、时间和用量去重。
+/// 和 AntigravityLogReader 一样只认模型调用的行，值为 0 的计数可能省略不写，按 0 算。
+internal sealed class AntigravityMetricsParser : MetricsParser
+{
+    public override void Offer(ReadOnlyMemory<byte> line)
+    {
+        if (!Has(line, "\"input_tokens\""u8)) return;
+        using var doc = Parse(line);
+        if (doc is null) return;
+        var root = doc.RootElement;
+        var source = Jsonl.GetString(root, "source");
+        var type = Jsonl.GetString(root, "type");
+        if (!(source == "MODEL" && type == "PLANNER_RESPONSE") && !(source == "SYSTEM" && type == "CHECKPOINT")) return;
+        if (Jsonl.ParseIso8601(Jsonl.GetString(root, "created_at")) is not { } at) return;
+        var input = Math.Max(0, Jsonl.GetLong(root, "input_tokens") ?? 0);
+        var hit = Math.Max(0, Jsonl.GetLong(root, "cache_read_tokens") ?? 0);
+        var output = Math.Max(0, Jsonl.GetLong(root, "output_tokens") ?? 0);
+        if (input == 0 && output == 0 && hit == 0) return;
+        var key = $"{Jsonl.GetLong(root, "step_index")}|{at.ToUnixTimeSeconds()}|{input}|{hit}|{output}";
+        if (Samples.Any(sample => sample.Key == key)) return;
+        Output(at);
+        Add(Samples, new RequestSample(key, null, at, hit, input + hit, output, HasCache: true, Complete: true));
+    }
+}
+
 /// 一份会话日志的增量读取：第一次只读末尾一段（请求不够就放宽到最多 4 MB），之后只读新追加的字节，
 /// 半行留到下次。文件变短（被重写）或一下子长了很多（会话闲置后又活了）就重新从末尾读。
 /// 比 maxLine 更长的行直接跳过：它不可能是用量记录，不为它占内存。
