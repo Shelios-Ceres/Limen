@@ -35,6 +35,7 @@ public sealed partial class App : Application
     {
         UiThread.Capture();
         CoreLog.Sink = CrashLog.Write;
+        Platform.MemoryDiagnostics.Start();
         Preferences.MigrateLegacyPrefix();
         Preferences.RemoveRetiredKeys();
         AppLanguageStore.ApplyAtStartup();

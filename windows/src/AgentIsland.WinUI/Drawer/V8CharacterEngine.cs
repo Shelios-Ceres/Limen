@@ -62,6 +62,38 @@ internal sealed class V8CharacterEngine : ICharacterEngine
 
     private readonly V8ScriptEngine _engine;
     private readonly ScriptObject _host;
+    private bool _disposed;
+    // Made-this-launch number, so the memory log can follow one engine over hours.
+    private readonly int _serial = Interlocked.Increment(ref _made);
+    private static int _made;
+
+    // Every engine made this launch, for the memory diagnostics (MemoryDiagnostics); weak, so the list keeps none alive.
+    private static readonly List<WeakReference<V8CharacterEngine>> Live = new();
+
+    /// Each live engine's V8 heap: theme, used, total, physical, limit (bytes).
+    internal static List<(string Name, double Used, double Total, double Physical, double Limit, double External)> HeapInfos()
+    {
+        var engines = new List<V8CharacterEngine>();
+        lock (Live)
+        {
+            Live.RemoveAll(reference => !reference.TryGetTarget(out var engine) || engine._disposed);
+            foreach (var reference in Live) if (reference.TryGetTarget(out var engine)) engines.Add(engine);
+        }
+        var infos = new List<(string, double, double, double, double, double)>();
+        foreach (var engine in engines)
+        {
+            try
+            {
+                var heap = engine._engine.GetRuntimeHeapInfo();
+                infos.Add((engine.Theme + "#" + engine._serial, heap.UsedHeapSize, heap.TotalHeapSize, heap.TotalPhysicalSize, heap.HeapSizeLimit, heap.TotalExternalSize));
+            }
+            catch (Exception error) when (error is ObjectDisposedException or InvalidOperationException)
+            {
+                // Disposed meanwhile.
+            }
+        }
+        return infos;
+    }
     private readonly bool _ownCues;
     private readonly Dictionary<(DisplayProvider, string?), string[]> _fidgets = new();
     private readonly HashSet<string> _phases;
@@ -89,6 +121,7 @@ internal sealed class V8CharacterEngine : ICharacterEngine
             .Replace("@ENGINE@", "./" + engineFile)
             .Replace("@GLOBAL@", global);
         _engine = new V8ScriptEngine();
+        lock (Live) Live.Add(new WeakReference<V8CharacterEngine>(this));
         try
         {
             _engine.DocumentSettings.AccessFlags = DocumentAccessFlags.EnableFileLoading;
@@ -176,5 +209,9 @@ internal sealed class V8CharacterEngine : ICharacterEngine
     /// Where an engine exception is reported: the crash log, once per launch for the same message.
     internal Action<Exception> Failed { get; set; } = error => CrashLog.Write(error, "Character engine");
 
-    public void Dispose() => _engine.Dispose();
+    public void Dispose()
+    {
+        _disposed = true;
+        _engine.Dispose();
+    }
 }
