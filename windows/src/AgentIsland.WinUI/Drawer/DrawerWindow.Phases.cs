@@ -28,7 +28,9 @@ internal sealed partial class DrawerWindow
             // Tail reads stay off the UI thread. Working sessions are read for
             // how they work, network trouble for a prompt that may be open, and
             // finished turns for whether they ended on an error.
-            var lookAround = _clock.Elapsed.TotalSeconds - _presenceAt >= 1;
+            // Whether each agent's app is open: every 3 s is soon enough for a "closed" line,
+            // and each look is a process snapshot plus a window walk (2026-12-01: it was every second).
+            var lookAround = _clock.Elapsed.TotalSeconds - _presenceAt >= 3;
             var sessions = monitor.Sessions;
             // 缓存率和速度只有卡上才显示：卡关着不读日志（卡打开时 OpenCard 会立刻补读一次）。
             var cardOpen = _card.IsOpen;

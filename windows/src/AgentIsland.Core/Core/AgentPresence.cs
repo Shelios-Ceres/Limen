@@ -232,7 +232,33 @@ public static class AgentPresences
 
     // MARK: - The system's view
 
+    /// One process snapshot serves every reader for this long: the drawer's
+    /// presence check, the scan's "process gone" and its entry reading each
+    /// took their own (a Toolhelp snapshot plus some command lines), several
+    /// times a second together (2026-12-01). Test seam.
+    internal static TimeSpan ProcessesReuseFor { get; set; } = TimeSpan.FromSeconds(2);
+
+    private static readonly object ProcessesGate = new();
+    private static (List<Running> List, long At)? _processes;
+
     internal static List<Running> Processes()
+    {
+        var now = Environment.TickCount64;
+        lock (ProcessesGate)
+        {
+            if (_processes is { } known && now - known.At < (long)ProcessesReuseFor.TotalMilliseconds) return new List<Running>(known.List);
+        }
+        var list = ReadProcesses();
+        lock (ProcessesGate) _processes = (list, Environment.TickCount64);
+        return new List<Running>(list);
+    }
+
+    internal static void ForgetProcesses()
+    {
+        lock (ProcessesGate) _processes = null;
+    }
+
+    private static List<Running> ReadProcesses()
     {
         var list = new List<Running>();
         var snapshot = CreateToolhelp32Snapshot(SnapProcess, 0);

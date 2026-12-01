@@ -14,6 +14,7 @@ public static class ScanCacheTests
             ("a folder is listed again only after its write time moved, and the walk matches Directory.EnumerateFiles", ListingFollowsFolderTime),
             ("a cold guest log is looked at again only after the recheck, a fresh one every scan", ColdLogWaits),
             ("a file not written for an hour is stat-ed again only after the recheck or when the watcher saw it change", ColdFileFacts),
+            ("one process snapshot serves every reader for a moment", ProcessSnapshotShared),
         };
         foreach (var (name, test) in tests)
         {
@@ -156,6 +157,40 @@ public static class ScanCacheTests
         {
             SessionScanner.ColdFileRecheck = previousRecheck;
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    private static void ProcessSnapshotShared()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var previous = AgentPresences.ProcessesReuseFor;
+        System.Diagnostics.Process? child = null;
+        try
+        {
+            AgentPresences.ProcessesReuseFor = TimeSpan.FromMinutes(5);
+            AgentPresences.ForgetProcesses();
+            var first = AgentPresences.Processes();
+            child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c ping -n 30 127.0.0.1 >nul")
+            {
+                CreateNoWindow = true,
+                UseShellExecute = false,
+            })!;
+            // 缓存期内：同一份快照，看不到新进程；拿到的是副本，改它不影响别人。
+            var again = AgentPresences.Processes();
+            Expect(again.Any(p => p.Id == child.Id), false);
+            Expect(again.Count, first.Count);
+            again.Clear();
+            Expect(AgentPresences.Processes().Count, first.Count);
+            // 作废后重新拍：看得到。
+            AgentPresences.ForgetProcesses();
+            Expect(AgentPresences.Processes().Any(p => p.Id == child.Id), true);
+        }
+        finally
+        {
+            try { child?.Kill(entireProcessTree: true); } catch { }
+            child?.Dispose();
+            AgentPresences.ProcessesReuseFor = previous;
+            AgentPresences.ForgetProcesses();
         }
     }
 
