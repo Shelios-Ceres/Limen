@@ -13,6 +13,7 @@ public static class ScanCacheTests
         {
             ("a folder is listed again only after its write time moved, and the walk matches Directory.EnumerateFiles", ListingFollowsFolderTime),
             ("a cold guest log is looked at again only after the recheck, a fresh one every scan", ColdLogWaits),
+            ("a file not written for an hour is stat-ed again only after the recheck or when the watcher saw it change", ColdFileFacts),
         };
         foreach (var (name, test) in tests)
         {
@@ -94,6 +95,66 @@ public static class ScanCacheTests
         }
         finally
         {
+            try { Directory.Delete(root, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    private static void ColdFileFacts()
+    {
+        var root = NewRoot();
+        var previousRecheck = SessionScanner.ColdFileRecheck;
+        try
+        {
+            SessionScanner.ColdFileRecheck = TimeSpan.FromMinutes(10);
+            var old = Path.Combine(root, "old.jsonl");
+            File.WriteAllText(old, "{}\n");
+            var oldTime = DateTime.UtcNow.AddDays(-2);
+            File.SetLastWriteTimeUtc(old, oldTime);
+            Expect(SessionScanner.Facts(old).WriteTicks, oldTime.Ticks);
+
+            // 冷文件：再写了，但没到重查的时候，监视器也没报，仍是上次的结果（不碰磁盘）。
+            File.AppendAllText(old, "{}\n");
+            Expect(SessionScanner.Facts(old).WriteTicks, oldTime.Ticks);
+            Expect(SessionScanner.Mtime(old).UtcTicks, oldTime.Ticks);
+            // 监视器报了变化：下一次读磁盘。路径大小写、分隔符写法不同也认（CODEX_HOME 等可能用 “/”）。
+            SessionScanner.MarkChanged(old.ToLowerInvariant().Replace('\\', '/'));
+            Expect(SessionScanner.Facts(old).WriteTicks > oldTime.Ticks, "a change the watcher saw is read at once");
+            // 监视器丢了事件（缓冲区溢出）：全部冷文件重新读。
+            File.SetLastWriteTimeUtc(old, oldTime);
+            SessionScanner.MarkChanged(old);
+            Expect(SessionScanner.Facts(old).WriteTicks, oldTime.Ticks);
+            File.SetLastWriteTimeUtc(old, oldTime.AddMinutes(5));
+            Expect(SessionScanner.Facts(old).WriteTicks, oldTime.Ticks);
+            SessionScanner.ForgetColdFiles();
+            Expect(SessionScanner.Facts(old).WriteTicks, oldTime.AddMinutes(5).Ticks);
+            File.SetLastWriteTimeUtc(old, DateTime.UtcNow);
+            SessionScanner.MarkChanged(old);
+
+            // 刚写过的文件不缓存：每次都读磁盘。
+            var fresh = Path.Combine(root, "fresh.jsonl");
+            File.WriteAllText(fresh, "{}\n");
+            var first = SessionScanner.Facts(fresh).Length;
+            File.AppendAllText(fresh, "{}\n");
+            Expect(SessionScanner.Facts(fresh).Length > first, "a fresh file is read every time");
+
+            // 到了重查的时候：读磁盘。
+            File.SetLastWriteTimeUtc(old, oldTime);
+            SessionScanner.MarkChanged(old);
+            SessionScanner.Facts(old);
+            File.SetLastWriteTimeUtc(old, oldTime.AddHours(1));
+            SessionScanner.ColdFileRecheck = TimeSpan.Zero;
+            Expect(SessionScanner.Facts(old).WriteTicks, oldTime.AddHours(1).Ticks);
+
+            // 不存在的文件不缓存。
+            var missing = Path.Combine(root, "missing.jsonl");
+            Expect(SessionScanner.Facts(missing).Exists, false);
+            File.WriteAllText(missing, "{}\n");
+            SessionScanner.ColdFileRecheck = TimeSpan.FromMinutes(10);
+            Expect(SessionScanner.Facts(missing).Exists, true);
+        }
+        finally
+        {
+            SessionScanner.ColdFileRecheck = previousRecheck;
             try { Directory.Delete(root, recursive: true); } catch (IOException) { }
         }
     }

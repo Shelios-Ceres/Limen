@@ -60,9 +60,14 @@ public sealed class TranscriptEventStream : IDisposable
                 watcher.Changed += OnFileEvent;
                 watcher.Created += OnFileEvent;
                 watcher.Renamed += OnFileEvent;
-                // Buffer overflow drops individual events; a full rescan is the
-                // correct recovery either way.
-                watcher.Error += (_, _) => _onChange();
+                watcher.Deleted += OnFileEvent;
+                // Buffer overflow drops individual events; a full rescan that
+                // reads every file from disk again is the recovery.
+                watcher.Error += (_, _) =>
+                {
+                    SessionScanner.ForgetColdFiles();
+                    _onChange();
+                };
                 watcher.EnableRaisingEvents = true;
                 _watchers[root] = watcher;
             }
@@ -76,6 +81,9 @@ public sealed class TranscriptEventStream : IDisposable
 
     private void OnFileEvent(object sender, FileSystemEventArgs e)
     {
+        // Whatever changed is read from disk on the next scan, not from the cold-file cache.
+        SessionScanner.MarkChanged(e.FullPath);
+        if (e is RenamedEventArgs renamed) SessionScanner.MarkChanged(renamed.OldFullPath);
         if (IsRelevant(e.FullPath)) _onChange();
     }
 

@@ -54,7 +54,7 @@ public static partial class SessionScanner
                 var conversation = Path.GetFileName(conversationDir);
                 var path = Path.Combine(
                     conversationDir, ".system_generated", "logs", "transcript_full.jsonl");
-                if (!File.Exists(path)) continue;
+                if (!Facts(path).Exists) continue;
                 rows.TryGetValue(conversation, out var row);
                 var state = SessionState(path, now, lastWorking, null, SessionTurnState.Antigravity);
                 var lastCall = AntigravityLastCall(path);

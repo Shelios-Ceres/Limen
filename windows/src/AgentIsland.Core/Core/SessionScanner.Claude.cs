@@ -260,16 +260,10 @@ public static partial class SessionScanner
     internal static DesktopSession? DesktopSessionAt(string path)
     {
         long ticks, size;
-        try
-        {
-            var info = new FileInfo(path);
-            ticks = info.LastWriteTimeUtc.Ticks;
-            size = info.Length;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
+        var facts = Facts(path);
+        if (!facts.Exists) return null;
+        ticks = facts.WriteTicks;
+        size = facts.Length;
         DesktopSession? known = null;
         if (DesktopSessions.TryGet(path, out var cached))
         {

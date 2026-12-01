@@ -44,18 +44,79 @@ public static partial class SessionScanner
         return output;
     }
 
-    /// A file's write time and length, or nothing for a missing file.
-    private static string FileStamp(string path)
+    /// A file's existence, write time and length, as one stat answers them.
+    internal readonly record struct FileFacts(bool Exists, long WriteTicks, long Length);
+
+    /// A file not written for ColdAge is stat-ed again only every ColdFileRecheck:
+    /// the session trees hold hundreds of transcripts nobody has touched for
+    /// hours, and stat-ing each a few times every scan was most of the scan's
+    /// kernel time (2026-12-01). Everything downstream is cached by write time
+    /// and length, so a cold file costs no file-system call at all between
+    /// rechecks. A change the transcript watcher reports (MarkChanged) ends the
+    /// wait at once. The recheck stays short because the watcher cannot be
+    /// relied on alone: a write through a handle the agent keeps open raises no
+    /// event until someone stats or closes the file (found 2026-12-01), and
+    /// the scan's own stat used to be that someone; Antigravity's brain is not
+    /// watched at all. So a cold session that comes back shows within
+    /// ColdFileRecheck at worst. Test seams.
+    internal static TimeSpan ColdAge { get; set; } = TimeSpan.FromHours(1);
+    internal static TimeSpan ColdFileRecheck { get; set; } = TimeSpan.FromSeconds(15);
+
+    private static readonly ScanCache<(FileFacts Facts, long CheckedAt)> ColdFiles = new(bound: 50_000);
+
+    // Bumped by every MarkChanged, so a stat taken before a reported change is not stored after it.
+    private static long _coldGeneration;
+
+    /// The same file however its path was written: separators, ".." and case
+    /// (a root from CODEX_HOME or GROK_HOME may use "/", the watcher's events then do too).
+    private static string ColdKey(string path)
     {
+        try { return Path.GetFullPath(path).ToUpperInvariant(); }
+        catch { return path.ToUpperInvariant(); }
+    }
+
+    internal static FileFacts Facts(string path)
+    {
+        var key = ColdKey(path);
+        var tick = Environment.TickCount64;
+        if (ColdFiles.TryGet(key, out var known) && tick - known.CheckedAt < (long)ColdFileRecheck.TotalMilliseconds) return known.Facts;
+        var generation = Interlocked.Read(ref _coldGeneration);
+        FileFacts facts;
         try
         {
             var info = new FileInfo(path);
-            return info.Exists ? $"{info.LastWriteTimeUtc.Ticks}:{info.Length}" : "";
+            facts = info.Exists ? new FileFacts(true, info.LastWriteTimeUtc.Ticks, info.Length) : default;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            return "";
+            ColdFiles.Remove(key);
+            return default;
         }
+        if (facts.Exists && DateTime.UtcNow.Ticks - facts.WriteTicks >= ColdAge.Ticks && Interlocked.Read(ref _coldGeneration) == generation)
+            ColdFiles.Set(key, (facts, tick));
+        else ColdFiles.Remove(key);
+        return facts;
+    }
+
+    /// A file the transcript watcher saw change: its next Facts reads the disk.
+    internal static void MarkChanged(string path)
+    {
+        Interlocked.Increment(ref _coldGeneration);
+        ColdFiles.Remove(ColdKey(path));
+    }
+
+    /// The watcher lost events (its buffer overflowed): every cold file is read again.
+    internal static void ForgetColdFiles()
+    {
+        Interlocked.Increment(ref _coldGeneration);
+        ColdFiles.Clear();
+    }
+
+    /// A file's write time and length, or nothing for a missing file.
+    private static string FileStamp(string path)
+    {
+        var facts = Facts(path);
+        return facts.Exists ? $"{facts.WriteTicks}:{facts.Length}" : "";
     }
 
     /// Recursively lists matching files, surviving a subdirectory that is
@@ -261,9 +322,10 @@ public static partial class SessionScanner
     {
         try
         {
-            var info = new FileInfo(path);
-            var ticks = info.LastWriteTimeUtc.Ticks;
-            var size = info.Length;
+            var facts = Facts(path);
+            if (!facts.Exists) throw new FileNotFoundException(null, path);
+            var ticks = facts.WriteTicks;
+            var size = facts.Length;
             if (TurnCache.TryGet(path, out var cached) && cached.Ticks == ticks && cached.Size == size)
                 return (cached.Turn, cached.Modified);
             var modified = Mtime(path);
@@ -305,6 +367,7 @@ public static partial class SessionScanner
         AntigravitySubFiles.Clear();
         Listings.Clear();
         ColdLogs.Clear();
+        ColdFiles.Clear();
         AntigravityHistories.Clear();
         GrokTitles.Clear();
         _codexTitles = new("", new());
@@ -422,7 +485,9 @@ public static partial class SessionScanner
     {
         try
         {
-            var utc = File.GetLastWriteTimeUtc(path);
+            var facts = Facts(path);
+            if (!facts.Exists) return DateTimeOffset.MinValue;
+            var utc = new DateTime(facts.WriteTicks, DateTimeKind.Utc);
             return utc.Year < 1700 ? DateTimeOffset.MinValue : new DateTimeOffset(utc);
         }
         catch
