@@ -154,6 +154,19 @@ internal static partial class PixelIcons
             "....c.....",
             ".....y....",
         }, new[] { ('l', 0x7DB6F5u), ('b', 0x4D96EBu), ('s', 0xFFF2D8u), ('k', 0x263349u), ('c', 0xE77C65u), ('y', 0xF2BB55u) }),
+        [(DisplayProvider.Antigravity, "hagemi")] = (new[]
+        {
+            "..........",
+            "..H....H..",
+            ".HBB..BBH.",
+            "BBBBBBBB..",
+            "BBKBBKBB.H",
+            "BBKBBKBBT.",
+            "BBBBBBBBT.",
+            "DDDDDDDD..",
+            ".B.BB.B...",
+            "..........",
+        }, new[] { ('B', 0x677CEDu), ('H', 0x8D9EF8u), ('D', 0x4E61CCu), ('K', 0x15192Bu), ('T', 0x677CEDu) }),
         [(DisplayProvider.Grok, "ring")] = (new[]
         {
             ".........k",

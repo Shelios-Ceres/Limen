@@ -21,6 +21,7 @@ public static partial class StateGroups
         ["antigravity/blocks"] = new(Think: null, Do: null, Team: null, Busy: new("working", "thinking")),
         ["antigravity/kite"] = new(Think: null, Do: null, Team: null, Busy: new("working", "thinking")),
         ["antigravity/otter"] = new(Think: null, Do: null, Team: null, Busy: new("working", "thinking")),
+        ["antigravity/hagemi"] = new(Think: null, Do: null, Team: null, Busy: new("working", "thinking")),
         ["grok/sharpener"] = new(Think: new("thinking", "streaming"), Do: new("working", "running"), Team: new("spawning", "orbit"), Busy: null),
         ["grok/ring"] = new(Think: new("thinking", "streaming"), Do: new("running", "searching"), Team: new("spawning", "orbit"), Busy: null),
         ["grok/ringbot"] = new(Think: new("thinking", "streaming"), Do: new("running", "searching"), Team: new("spawning", "orbit"), Busy: null),

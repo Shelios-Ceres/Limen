@@ -3736,6 +3736,241 @@ function lookBot(kind, id, name, swatch, body, pal, { poses, props, fidgets = ['
   });
 })();
 
+// MARK: - Antigravity · Hagemi
+//
+// A periwinkle-blue pixel cat: flat block body with twin pointed ears, wide
+// 1x2 slit eyes, four short legs and a 5-cell curled tail on the right. No
+// dark outer border — shaped by top highlight, belly shade and the drawer's
+// white sticker rim. It swishes its tail, stretches flat, and floats off the
+// ground with anti-gravity stardust; it tucks into a loaf to rest/sleep,
+// wears a gold padlock collar when locked, and goes still grey-blue offline.
+(() => {
+  const BODY = '#677CED', HI = '#8D9EF8', SHADE = '#4E61CC', EYE = '#15192B';
+  const DIM_BODY = '#8F95B0', DIM_HI = '#A8AEC6', DIM_SHADE = '#6F758E', DIM_EYE = '#3E4254';
+  const COLLAR = '#D9534F', GOLD = '#C9A23A', GOLD_HI = '#F5BE2E', SPARK = '#A5B4FC', STAR = '#FFD36B', ZZZ = '#7FB4FF';
+  const LEG_COLS = [1, 3, 8, 10];
+  const LEG_MAP = {
+    stand: [2, 2, 2, 2],
+    walk1: [1, 2, 1, 2],
+    walk2: [2, 1, 2, 1],
+    jump: [1, 1, 1, 1],
+    stretch: [1, 1, 2, 2],
+    tuck: [0, 0, 0, 0],
+    sit: [0, 0, 0, 0],
+  };
+  const MINI = ['h..h', '####', '#ee#', '####'];
+  const pal = {
+    main: BODY, body: BODY, dark: EYE, light: HI, accent: GOLD_HI, paper: '#FFFDF7',
+    mini: (g, x, y) => g.glyph(MINI, x, y, BODY, { h: HI, e: EYE }),
+  };
+
+  function tailPoints(mode, x0, y0, H, tb) {
+    switch (mode) {
+      case 'sway': return [[x0 + 12, tb], [x0 + 13, tb - 1], [x0 + 14, tb - 2], [x0 + 15, tb - 3], [x0 + 14, tb - 4]];
+      case 'tip': return [[x0 + 12, tb], [x0 + 13, tb - 1], [x0 + 14, tb - 2], [x0 + 13, tb - 3], [x0 + 13, tb - 4]];
+      case 'up': return [[x0 + 12, tb], [x0 + 13, tb - 1], [x0 + 13, tb - 2], [x0 + 13, tb - 3], [x0 + 12, tb - 4]];
+      case 'low': return [[x0 + 12, tb + 1], [x0 + 13, tb + 1], [x0 + 13, tb]];
+      case 'wrap': return [[x0 + 12, y0 + H - 1], [x0 + 12, y0 + H - 2], [x0 + 11, y0 + H], [x0 + 10, y0 + H], [x0 + 9, y0 + H], [x0 + 8, y0 + H]];
+      default: return [[x0 + 12, tb], [x0 + 13, tb - 1], [x0 + 14, tb - 2], [x0 + 13, tb - 3], [x0 + 12, tb - 4]];
+    }
+  }
+
+  function body(cv, p, c) {
+    const dim = p.dim > 0.5;
+    const bodyC = dim ? DIM_BODY : BODY;
+    const hiC = dim ? DIM_HI : HI;
+    const shC = dim ? DIM_SHADE : SHADE;
+    const eyeC = dim ? DIM_EYE : EYE;
+    const squish = p.squish > 0.5 ? rnd(p.squish) : (p.sq > 0.5 ? 1 : 0);
+    const earDrop = p.earDrop > 0.5;
+    const x0 = 4 + rnd(p.dx);
+    const W = 12;
+    const H = squish === 2 ? 5 : (squish === 1 ? 6 : 7);
+    const y0 = (squish === 2 ? 12 : (squish === 1 ? 10 : 9)) + rnd(p.dy) - rnd(p.lift ?? 0);
+
+    // Pointed ears (earDrop lowers by 1 cell).
+    if (!earDrop) {
+      cv.put(x0 + 2, y0 - 2, hiC);
+      cv.put(x0 + 9, y0 - 2, hiC);
+    }
+    cv.rect(x0 + 1, y0 - 1, 3, 1, bodyC);
+    cv.put(x0 + 1, y0 - 1, hiC);
+    cv.rect(x0 + 8, y0 - 1, 3, 1, bodyC);
+    cv.put(x0 + 10, y0 - 1, hiC);
+
+    // Block body with subtle top highlight and bottom shade.
+    cv.rect(x0, y0, W, H, bodyC);
+    cv.put(x0, y0, hiC);
+    cv.put(x0 + W - 1, y0, hiC);
+    cv.rect(x0 + 4, y0, 4, 1, hiC);
+    cv.rect(x0, y0 + H - 1, W, 1, shC);
+
+    // Four short legs (always tucked in loaf pose so blend frames never poke below SAFE).
+    const legs = squish === 2 ? LEG_MAP.tuck : (LEG_MAP[p.legs] ?? LEG_MAP.stand);
+    for (let i = 0; i < 4; i++) {
+      const lh = legs[i], lx = x0 + LEG_COLS[i];
+      if (lh >= 1) cv.put(lx, y0 + H, bodyC);
+      if (lh >= 2) cv.put(lx, y0 + H + 1, shC);
+    }
+
+    // Five-cell curled tail on the right (6 poses).
+    const pts = tailPoints(p.tail, x0, y0, H, y0 + H - 2);
+    for (let i = 0; i < pts.length; i++) {
+      const [tx, ty] = pts[i];
+      cv.put(tx, ty, i === pts.length - 1 ? hiC : (i === 0 ? shC : bodyC));
+    }
+
+    // Locked collar with gold padlock tag.
+    if (p.collar > 0.5) {
+      cv.rect(x0 + 1, y0 + H - 2, W - 2, 1, COLLAR);
+      cv.rect(x0 + 5, y0 + H - 2, 2, 2, GOLD_HI);
+      cv.put(x0 + 5, y0 + H - 3, GOLD);
+      cv.put(x0 + 6, y0 + H - 3, GOLD);
+    }
+
+    // Wide-set 1x2 slit eyes via shared pxEyes.
+    const eyes = [[x0 + 3, y0 + 2], [x0 + 8, y0 + 2]];
+    pxEyes(cv, eyes, c, p.eyes, eyeC);
+
+    return {
+      mid: x0 + 6,
+      top: y0 - (earDrop ? 1 : 2),
+      left: x0,
+      right: x0 + W,
+      ground: y0 + H + (squish === 2 ? 0 : 2),
+      midY: y0 + 3,
+      front: y0 + 4,
+      eyes,
+      hands: false,
+    };
+  }
+
+  lookBot('antigravity', 'hagemi', 'Hagemi', 0x677CED, body, pal, {
+    fidgets: ['swish', 'stretch', 'float'],
+    rest: { tail: 'curl', squish: 0, earDrop: 0, collar: 0 },
+    poses(s, t, T, b) {
+      const sway = ['curl', 'sway', 'curl', 'tip'][Math.floor(T / 0.9) % 4];
+      switch (s) {
+        case 'idle': return { ...b, dy: 0, tail: sway };
+        case 'working': {
+          const beat = Math.floor(t * 6) % 2;
+          return { ...b, dx: 0, dy: 0, legs: beat ? 'walk1' : 'walk2', tail: beat ? 'up' : 'sway', eyes: 'open', look: [0, 0], gazeW: 0.4, prop: 'cubes', propT: t };
+        }
+        case 'thinking': {
+          const bob = Math.floor(t * 2.2) % 2;
+          return { ...b, dy: -1 - bob, legs: 'jump', tail: bob ? 'tip' : 'curl', look: [Math.sign(Math.sin(t * 1.2)), -1], gazeW: 0.1, prop: 'dots', propT: t };
+        }
+        case 'streaming':
+        case 'compacting':
+          return { ...b, tail: 'tip' };
+        case 'spawning':
+        case 'orbit':
+        case 'sending':
+          return { ...b, tail: 'up' };
+        case 'approving':
+          return { ...b, dy: Math.floor(t * 2.5) % 4 === 0 ? -1 : 0, tail: 'up' };
+        case 'asking':
+          return { ...b, dy: 0, legs: 'stand', tail: Math.floor(t * 2.5) % 2 ? 'up' : 'tip', prop: 'ask', propT: t };
+        case 'finished': {
+          const jumpBeat = Math.floor(t * 5) % 4;
+          const air = jumpBeat === 1 || jumpBeat === 2;
+          return { ...b, dy: air ? -2 : 0, legs: air ? 'jump' : 'stand', tail: 'up', happy: t < 1.4 ? 1 : 0, prop: 'star', propT: t };
+        }
+        case 'listening': return { ...b, dy: 0, tail: 'tip' };
+        case 'failed': return { ...b, dy: 0, squish: 1, earDrop: 1, dim: 1, tail: 'low', cross: 1 };
+        case 'broken': return { ...b, dy: 0, squish: 1, earDrop: 1, dim: 1, tail: 'low', cross: 1, legs: 'stand', look: [0, 0] };
+        case 'resting': return { ...b, dy: 0, squish: 2, legs: 'tuck', tail: 'wrap', sleep: 0, eyes: 'closed', blink: 0, stir: 1, gazeW: 0.6, prop: 'zzz', propT: T };
+        case 'sleeping': return { ...b, dy: 0, squish: 2, legs: 'tuck', tail: 'wrap', eyes: 'content', blink: 0, stir: 1, gazeW: 0.6 };
+        case 'offline': return { ...b, dy: 0, dim: 1, tail: 'low', prop: 'offline', propT: t };
+        case 'locked': return { ...b, dy: 0, collar: 1, tail: 'curl', prop: '', look: [0, 1] };
+        // Fidgets: quick tail swish, flat stretch, and anti-gravity float.
+        case 'swish':
+          return { ...b, dy: 0, tail: ['sway', 'up', 'curl', 'sway', 'up', 'tip'][Math.floor(t * 5) % 6], eyes: 'closed', gazeW: 0 };
+        case 'stretch': {
+          const phase = Math.floor(t * 2.5) % 4;
+          const on = phase === 1 || phase === 2;
+          return { ...b, dy: 0, squish: on ? 1 : 0, legs: on ? 'stretch' : 'stand', tail: on ? 'up' : 'tip', eyes: on ? 'closed' : 'open', gazeW: 0 };
+        }
+        case 'float': {
+          const wave = [0, -1, -2, -2, -1, -2, -1, 0];
+          const dy = wave[Math.floor(t * 4) % wave.length];
+          return { ...b, dy, legs: dy < 0 ? 'jump' : 'stand', tail: dy <= -2 ? 'up' : 'sway', happy: dy <= -2 ? 1 : 0, prop: dy < 0 ? 'floatSpark' : '', propT: t, gazeW: 0 };
+        }
+        default: return { ...b, tail: sway };
+      }
+    },
+    props(cv, back, q, a) {
+      const t = q.propT;
+      if (q.prop === 'dots') {
+        const active = Math.floor(t * 3) % 3;
+        const pY = Math.max(2, a.top - 4);
+        [a.mid - 2, a.mid, a.mid + 2].forEach((x, i) => {
+          const y = pY + (i === active ? 0 : 1);
+          if (safe(x, y) && !cv.has(x, y)) cv.put(x, y, i === active ? HI : BODY);
+          if (i === active && safe(x, y + 1) && !cv.has(x, y + 1)) cv.put(x, y + 1, BODY);
+        });
+        return true;
+      }
+      if (q.prop === 'cubes') {
+        const step = Math.floor(t * 4) % 4;
+        const pY = Math.max(3, a.top - 4);
+        for (const [x, y, col] of [
+          [a.mid - 3, pY + (step % 2), HI],
+          [a.mid, pY + ((step + 1) % 2), STAR],
+          [a.mid + 3, pY + ((step + 2) % 2), SPARK],
+        ]) if (safe(x, y) && !cv.has(x, y)) cv.put(x, y, col);
+        return true;
+      }
+      if (q.prop === 'star') {
+        const lift = Math.floor(t * 5) % 2;
+        const sx = a.mid - 1, sy = a.top <= 5 ? 2 : 3 + lift;
+        for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [2, 1], [1, 2]]) {
+          const px = sx + dx, py = sy + dy;
+          if (safe(px, py) && !cv.has(px, py)) cv.put(px, py, STAR);
+        }
+        return true;
+      }
+      if (q.prop === 'floatSpark') {
+        const s = Math.floor(t * 6) % 2;
+        for (const [x, y] of [[6 + s, 16], [13 - s, 16], [9, 17]]) {
+          if (safe(x, y) && !cv.has(x, y)) cv.put(x, y, s ? HI : SPARK);
+        }
+        return true;
+      }
+      if (q.prop === 'zzz') {
+        const step = Math.floor(t * 1.6) % 3;
+        const zx = 13 + (step === 2 ? 1 : 0);
+        const zy = 6 - step;
+        for (const [dx, dy] of [[0, 0], [1, 0], [2, 0], [1, 1], [0, 2], [1, 2], [2, 2]]) {
+          const px = zx + dx, py = zy + dy;
+          if (safe(px, py) && !cv.has(px, py)) cv.put(px, py, ZZZ);
+        }
+        return true;
+      }
+      if (q.prop === 'ask') {
+        const bx = a.mid - 1, by = 3;
+        for (const [dx, dy, col] of [
+          [0, 0, GOLD_HI], [1, 0, GOLD_HI], [2, 0, GOLD_HI],
+          [2, 1, GOLD_HI], [1, 2, GOLD], [1, 4, GOLD_HI],
+        ]) {
+          const px = bx + dx, py = by + dy;
+          if (safe(px, py) && !cv.has(px, py)) cv.put(px, py, col);
+        }
+        return true;
+      }
+      if (q.prop === 'offline') {
+        const bx = a.mid - 1, by = 4;
+        for (const [dx, dy] of [[0, 2], [1, 1], [2, 0], [3, -1]]) {
+          const px = bx + dx, py = by + dy;
+          if (safe(px, py) && !cv.has(px, py)) cv.put(px, py, COLLAR);
+        }
+        return true;
+      }
+      return false;
+    },
+  });
+})();
+
 // MARK: - Grok · the slashed ring (former default, kept as a selectable look)
 
 (() => {

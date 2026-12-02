@@ -470,6 +470,7 @@ public static class L10n
         ["Kite"] = "风筝",
         ["Owl"] = "猫头鹰",
         ["Sea otter"] = "海獭",
+        ["Hagemi"] = "Hagemi",
         ["{0}. What {1} wears in the drawer, on its card and in menus"] = "{0} · {1} 在抽屉、卡片和菜单里的样子",
         ["{0}. What {1} wear in the drawer, on its card and in menus"] = "{0} · {1} 在抽屉、卡片和菜单里的样子",
         ["Waiting"] = "等待中",

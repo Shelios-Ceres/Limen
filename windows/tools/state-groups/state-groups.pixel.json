@@ -246,6 +246,13 @@
         "secondIfNoTool": "thinking"
       }
     },
+    "antigravity/hagemi": {
+      "busy": {
+        "main": "working",
+        "second": "tool",
+        "secondIfNoTool": "thinking"
+      }
+    },
     "grok/sharpener": {
       "think": {
         "main": "thinking",

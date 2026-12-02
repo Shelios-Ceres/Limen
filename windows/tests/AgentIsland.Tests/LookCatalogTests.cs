@@ -104,7 +104,160 @@ public static class LookCatalogTests
             && !DrawerLooks.HoldsStill("sleeping", CharacterTheme.Classic, true, null),
             "reduced motion holds the flickering offline states, resting and Pixel's sleeping still");
         Console.WriteLine("PASS reduced motion holds the flickering offline states still");
+        VerifyHagemiFrames();
+        Console.WriteLine("PASS antigravity/hagemi draws all 24 phases and 3 fidgets within SAFE bounds");
         Console.WriteLine("LookCatalogTests GREEN");
+    }
+
+    /// Antigravity's Hagemi look draws every phase and fidget with gaze/poke inside the 22x22 SAFE circle.
+    private static void VerifyHagemiFrames()
+    {
+        var directory = Path.GetDirectoryName(Source("Drawer", "Characters", "characters.mjs"))!;
+        using var v8 = new V8ScriptEngine();
+        v8.DocumentSettings.AccessFlags = DocumentAccessFlags.EnableFileLoading;
+        v8.Execute(new DocumentInfo(new Uri(Path.Combine(directory, "hagemi-probe.mjs"))) { Category = ModuleCategory.Standard }, """
+            import * as lib from './characters.mjs';
+            const far = v => (v <= 10 ? 11 - v : v - 10);
+            const inside = (x, y) => x >= 0 && y >= 0 && x < 22 && y < 22 && (far(x) ** 2 + far(y) ** 2 <= 121);
+            const SAFE = Array.from({ length: 22 }, (_, y) =>
+                Array.from({ length: 22 }, (_, x) =>
+                    [-1, 0, 1].every(i => [-1, 0, 1].every(j => inside(x + i, y + j)))
+                )
+            );
+            const fidgets = lib.fidgetsOf('antigravity', 'hagemi');
+            const states = [...lib.PHASES, ...fidgets];
+            const pathRe = /<path\s+d="([^"]*)"\s+fill="([^"]*)"/g;
+            const subRe = /M(-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)H(-?\d+(?:\.\d+)?)V(-?\d+(?:\.\d+)?)H\1Z/g;
+            let frames = 0, cells = 0, bad = '';
+            const scanSvg = (svg, tag) => {
+                if (!svg.startsWith('<svg')) { bad = `${tag}: not svg`; return null; }
+                pathRe.lastIndex = 0;
+                let pm, count = 0, bodyMinY = 99;
+                while ((pm = pathRe.exec(svg)) !== null) {
+                    const d = pm[1], fill = pm[2];
+                    const leftover = d.replace(subRe, '');
+                    if (leftover.length > 0) { bad = `${tag}: unparsed path "${leftover}"`; return null; }
+                    subRe.lastIndex = 0;
+                    let m;
+                    while ((m = subRe.exec(d)) !== null) {
+                        const x1 = Number(m[1]) / 2, y1 = Number(m[2]) / 2, x2 = Number(m[3]) / 2, y2 = Number(m[4]) / 2;
+                        if (![x1, y1, x2, y2].every(Number.isInteger) || x2 <= x1 || y2 <= y1) {
+                            bad = `${tag}: non-grid rect (${x1},${y1})-(${x2},${y2})`;
+                            return null;
+                        }
+                        for (let gy = y1; gy < y2; gy++) for (let gx = x1; gx < x2; gx++) {
+                            count++; cells++;
+                            if (fill === '#677CED' && gy < bodyMinY) bodyMinY = gy;
+                            if (!(Number.isInteger(gx) && Number.isInteger(gy) && gx >= 0 && gx < 22 && gy >= 0 && gy < 22 && SAFE[gy][gx])) {
+                                bad = `${tag}: unsafe (${gx},${gy})`;
+                                return null;
+                            }
+                        }
+                    }
+                }
+                if (count === 0) { bad = `${tag}: empty`; return null; }
+                return { count, bodyMinY };
+            };
+            for (const state of states) {
+                const bot = lib.createBot('antigravity', { seed: 42, tempo: 1, rim: false, look: 'hagemi' });
+                bot.setState(state, 0);
+                for (let step = 0; step < 28; step++) {
+                    if (step === 4) bot.setGaze(-200, -200);
+                    if (step === 8) bot.setGaze(200, 200);
+                    if (step === 12) bot.setGaze(30, 80);
+                    if (step === 16) bot.poke();
+                    if (step === 22) bot.clearGaze();
+                    bot.advance(0.15);
+                    frames++;
+                    if (!scanSvg(bot.svg(44, 'h'), `${state}#${step}`)) break;
+                }
+                if (bad) break;
+            }
+            // Transition idle -> resting must settle monotonically without bouncing back up.
+            if (!bad) {
+                const tbot = lib.createBot('antigravity', { seed: 42, tempo: 1, rim: false, look: 'hagemi' });
+                tbot.setState('idle', 0);
+                tbot.advance(0.1);
+                tbot.setState('resting', 0);
+                let prevBodyY = -1;
+                for (const dt of [0.08, 0.08, 0.08, 0.08]) {
+                    tbot.advance(dt);
+                    frames++;
+                    const r = scanSvg(tbot.svg(44, 'h'), `idle->resting@${dt}`);
+                    if (!r) break;
+                    if (r.bodyMinY === 99) { bad = 'idle->resting: missing body fill'; break; }
+                    if (prevBodyY >= 0 && r.bodyMinY < prevBodyY) {
+                        bad = `idle->resting bounced: bodyMinY ${prevBodyY} -> ${r.bodyMinY}`;
+                        break;
+                    }
+                    prevBodyY = r.bodyMinY;
+                }
+            }
+            // Key transitions hitting w=0.5 (0.16s of BLEND=0.32s) and mid-blend re-interrupts must stay 100% SAFE.
+            if (!bad) {
+                const pairs = [
+                    ['resting', 'failed'], ['resting', 'broken'], ['resting', 'idle'], ['resting', 'stretch'],
+                    ['sleeping', 'failed'], ['sleeping', 'broken'], ['sleeping', 'idle'], ['sleeping', 'stretch'],
+                ];
+                for (const [from, to] of pairs) {
+                    const pbot = lib.createBot('antigravity', { seed: 42, tempo: 1, rim: false, look: 'hagemi' });
+                    pbot.setState(from, 0);
+                    pbot.advance(0.2); pbot.advance(0.2);
+                    pbot.setState(to, 0);
+                    for (let i = 0; i < 6; i++) {
+                        pbot.advance(0.08);
+                        frames++;
+                        if (!scanSvg(pbot.svg(44, 'h'), `${from}->${to}#${i}`)) break;
+                    }
+                    if (bad) break;
+                }
+            }
+            if (!bad) {
+                // Mid-blend re-interrupt: resting -> broken@0.16s -> resting.
+                const ibot = lib.createBot('antigravity', { seed: 42, tempo: 1, rim: false, look: 'hagemi' });
+                ibot.setState('resting', 0);
+                ibot.advance(0.2); ibot.advance(0.2);
+                ibot.setState('broken', 0);
+                for (let i = 0; i < 2; i++) {
+                    ibot.advance(0.08);
+                    frames++;
+                    if (!scanSvg(ibot.svg(44, 'h'), `reint-a#${i}`)) break;
+                }
+                if (!bad) {
+                    ibot.setState('resting', 0);
+                    for (let i = 0; i < 5; i++) {
+                        ibot.advance(0.08);
+                        frames++;
+                        if (!scanSvg(ibot.svg(44, 'h'), `reint-b#${i}`)) break;
+                    }
+                }
+            }
+            // Custom-prop core states must not stamp #FFFFFF backing boxes over ears/highlights when rim is off.
+            if (!bad) {
+                for (const st of ['resting', 'asking', 'offline', 'thinking', 'finished']) {
+                    const cbot = lib.createBot('antigravity', { seed: 42, tempo: 1, rim: false, look: 'hagemi' });
+                    cbot.setState(st, 0);
+                    for (let i = 0; i < 8; i++) {
+                        cbot.advance(0.2);
+                        const svg = cbot.svg(44, 'h');
+                        if (svg.includes('#FFFFFF')) {
+                            bad = `${st}#${i}: unexpected #FFFFFF halo box without rim`;
+                            break;
+                        }
+                    }
+                    if (bad) break;
+                }
+            }
+            globalThis.hagemiAudit = JSON.stringify({ phaseCount: lib.PHASES.length, fidgets, frames, cells, bad });
+            """);
+        using var json = JsonDocument.Parse((string)v8.Script.hagemiAudit);
+        var root = json.RootElement;
+        Expect(root.GetProperty("phaseCount").GetInt32() == 24, "characters.mjs has all 24 phases");
+        var fidgets = root.GetProperty("fidgets").EnumerateArray().Select(e => e.GetString()).ToArray();
+        Expect(fidgets.SequenceEqual(new[] { "swish", "stretch", "float" }), "Hagemi exposes its 3 fidgets");
+        Expect(root.GetProperty("cells").GetInt32() > 0, "Hagemi renders pixel cells");
+        var bad = root.GetProperty("bad").GetString();
+        Expect(string.IsNullOrEmpty(bad), $"Hagemi SAFE check failed: {bad}");
     }
 
     private static double Luma(uint rgb) => 0.2126 * (rgb >> 16 & 0xFF) + 0.7152 * (rgb >> 8 & 0xFF) + 0.0722 * (rgb & 0xFF);

@@ -15,7 +15,7 @@ public static class PixelChineseTests
         L10n.Current = L10n.Language.SimplifiedChinese;
         try
         {
-            var kept = new HashSet<string> { "Clawd", "Aeri" };
+            var kept = new HashSet<string> { "Clawd", "Aeri", "Hagemi" };
             foreach (var theme in new[] { CharacterTheme.Pixel, CharacterTheme.Classic })
             {
                 foreach (var provider in DisplayProviders.All)
