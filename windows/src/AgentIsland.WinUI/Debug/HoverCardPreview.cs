@@ -48,6 +48,7 @@ internal sealed partial class HoverCardPreview : Window
     private int _sequenceVersion;
     private int _target;
     private bool _hasTarget;
+    private bool _scrollablePreview;
     private bool _closed;
 
     public HoverCardPreview()
@@ -91,6 +92,15 @@ internal sealed partial class HoverCardPreview : Window
             var target = i;
             actions.Children.Add(ActionButton(Names[i], () => Select(target)));
         }
+        actions.Children.Add(ActionButton("长列表滚动", () =>
+        {
+            CancelSequence();
+            _hasTarget = false;
+            _scrollablePreview = true;
+            ShowScrollablePreview();
+            _status.Text = "长列表滚动预览（超 78% 限高启滚）";
+            UpdateDiagnostics();
+        }));
         actions.Children.Add(ActionButton("隐藏", Hide));
         actions.Children.Add(ActionButton("快速切换", StartSequence));
         actions.Children.Add(ActionButton("同值刷新100次", RefreshSameValue));
@@ -120,7 +130,8 @@ internal sealed partial class HoverCardPreview : Window
             CancelSequence();
             _card.Hide();
             Layout();
-            if (_hasTarget) ShowTarget(_target);
+            if (_scrollablePreview) ShowScrollablePreview();
+            else if (_hasTarget) ShowTarget(_target);
             _status.Text = "反向布局：" + (_reverse.IsChecked == true ? "开" : "关");
         };
         var motion = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
@@ -237,20 +248,30 @@ internal sealed partial class HoverCardPreview : Window
         _diagnostics.Width = Math.Max(300, _surface.ActualWidth - 48);
         Canvas.SetLeft(_passThrough, Math.Max(350, _surface.ActualWidth - 350));
         Canvas.SetTop(_passThrough, Math.Max(450, _surface.ActualHeight - 150));
-        if (_hasTarget && _card.IsOpen) ShowTarget(_target);
+        if (_scrollablePreview && _card.IsOpen) ShowScrollablePreview();
+        else if (_hasTarget && _card.IsOpen) ShowTarget(_target);
     }
 
     private void Select(int target)
     {
         CancelSequence();
+        _scrollablePreview = false;
         ShowTarget(target);
         _status.Text = "手动目标：" + Names[target];
         UpdateDiagnostics();
     }
 
+    private void ShowScrollablePreview()
+    {
+        if (_closed) return;
+        _card.Show(new[] { (ScrollableMany(), Swatches[0]) }, _pixel, characterRight: true,
+            Anchor(0), Area, reducedMotion: _reduced.IsChecked == true || Motion.ReducedMotion);
+    }
+
     private void ShowTarget(int target)
     {
         if (_closed) return;
+        _scrollablePreview = false;
         _target = target;
         _hasTarget = true;
         _card.Show(new[] { (Card(target), Swatches[target]) }, _pixel, characterRight: true,
@@ -294,7 +315,12 @@ internal sealed partial class HoverCardPreview : Window
     {
         CancelSequence();
         _card.DebugDurationScale = _slow.IsChecked == true ? 4 : 1;
-        if (_hasTarget && _card.IsOpen)
+        if (_scrollablePreview && _card.IsOpen)
+        {
+            _card.Hide();
+            ShowScrollablePreview();
+        }
+        else if (_hasTarget && _card.IsOpen)
         {
             _card.Hide();
             ShowTarget(_target);
@@ -365,7 +391,8 @@ internal sealed partial class HoverCardPreview : Window
         {
             var name = (_pixel ? "pixel" : "classic") + "-" + (Brand.IsDark() ? "dark" : "light") + (Motion.ReducedMotion ? "-reduced" : "");
             var area = Area;
-            var card = new Rect(area.Right - 92 - 10 - 300, area.Top, 380, area.Height);
+            var cardLeft = Math.Max(0, area.Right - 92 - 10 - 360);
+            var card = new Rect(cardLeft, area.Top, Math.Min(440, area.Right - cardLeft), area.Height);
             if (Environment.GetEnvironmentVariable("AGENTISLAND_DEBUG_FILM_ONLY") == "queue")
             {
                 UiMoment.Manual = false;
@@ -386,7 +413,8 @@ internal sealed partial class HoverCardPreview : Window
             await Film(Path.Combine(directory, $"m3-close-{name}.png"), card, () => _card.Hide(animated: true));
             // M3 for the all-agents card, which takes a second column here: it
             // opens, gives way to one character's card, and closes.
-            var all = new Rect(area.Right - 92 - 10 - 580, area.Top, 620, area.Height);
+            var allLeft = Math.Max(0, area.Right - 92 - 10 - 720);
+            var all = new Rect(allLeft, area.Top, Math.Min(760, area.Right - allLeft), area.Height);
             await Film(Path.Combine(directory, $"m3-all-open-{name}.png"), all, ShowAll);
             await Film(Path.Combine(directory, $"m3-all-switch-{name}.png"), all, () => ShowTarget(1));
             _card.Hide();

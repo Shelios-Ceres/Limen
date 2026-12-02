@@ -22,9 +22,9 @@ namespace AgentIsland.WinUI.Drawer;
 /// pointing at it, with block bars, its English set in a pixel face.
 internal sealed partial class HoverCard : IDisposable
 {
-    private const double CardWidth = 264;
+    private const double CardWidth = HoverCardLayout.ClassicCardWidth;
     // English in the pixel face runs wider than the system font.
-    private const double PixelCardWidth = 272;
+    private const double PixelCardWidth = HoverCardLayout.PixelCardWidth;
     private const double PixelLabelWidth = 52;
     private const double PixelValueWidth = 72;
     private const double Gap = 10;
@@ -32,6 +32,8 @@ internal sealed partial class HoverCard : IDisposable
     private const double ValueWidth = 58;
     private static readonly Thickness PaperPadding = new(16, 13, 16, 14);
     private static readonly Thickness PixelPadding = new(16, 14, 16, 14);
+    // WinUI 中 Transparent 画刷可命中测试（与 null 穿透不同），仅在卡片开启滚动态时赋给 _card 本体。
+    private static readonly SolidColorBrush TransparentHitBrush = new(Windows.UI.Color.FromArgb(0, 0, 0, 0));
 
     // The paper's tail: how far it reaches past the card's side.
     private const double TailReach = 9;
@@ -41,7 +43,7 @@ internal sealed partial class HoverCard : IDisposable
     private readonly Popup _popup;
     private readonly Canvas _stage = new() { IsHitTestVisible = false };
     private readonly Grid _host = new();
-    private readonly Grid _plate = new() { VerticalAlignment = VerticalAlignment.Top };
+    private readonly Grid _plate = new() { VerticalAlignment = VerticalAlignment.Top, IsHitTestVisible = false };
     private readonly PaperPlate _paper = new();
     // Pinned to the card's corner: ghosts are placed from it.
     private readonly PixelPlate _pixelPlate = new()
@@ -51,6 +53,7 @@ internal sealed partial class HoverCard : IDisposable
         VerticalAlignment = VerticalAlignment.Top,
     };
     private readonly Border _card;
+    private ScrollViewer _scroller = CreateScroller();
     private StackPanel _body = new();
     private readonly Panel _root;
     private readonly Compositor _compositor;
@@ -71,6 +74,9 @@ internal sealed partial class HoverCard : IDisposable
     private bool _closing;
     private bool _animating;
     private bool _disposed;
+    private bool _scrollable;
+    private double? _pendingScrollOffset;
+    private ScrollViewer? _scrollRestoreTarget;
     private double _width = CardWidth;
     private static bool _dark;
     // The card being built is paper (Classic): its inks are Classic's tokens.
@@ -107,12 +113,15 @@ internal sealed partial class HoverCard : IDisposable
     public HoverCard(Panel root, bool inWindow = false)
     {
         _root = root;
+        _body.Margin = BodyMargin(pixel: false);
+        _scroller.Content = _body;
         _card = new Border
         {
-            Child = _body,
+            Child = _scroller,
             Width = CardWidth,
-            Padding = PaperPadding,
+            Padding = CardPadding(pixel: false),
             VerticalAlignment = VerticalAlignment.Top,
+            IsHitTestVisible = false,
         };
         _host.Width = CardWidth;
         _plate.Children.Add(_paper);
@@ -140,6 +149,43 @@ internal sealed partial class HoverCard : IDisposable
             IsHitTestVisible = false,
         };
         root.Children.Add(_popup);
+    }
+
+    private static ScrollViewer CreateScroller() => new()
+    {
+        HorizontalScrollMode = ScrollMode.Disabled,
+        HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        VerticalScrollMode = ScrollMode.Disabled,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        ZoomMode = ZoomMode.Disabled,
+        IsTabStop = false,
+    };
+
+    /// _card.Padding 只保留上下内边距（及 Pixel 左右 2 DIP 像素边框避让），
+    /// 水平留白交由 _body.Margin 承载，使 _scroller 铺满卡片内宽，overlay 滚动条落在右侧留白带中不遮挡文字。
+    private static Thickness CardPadding(bool pixel)
+    {
+        var full = pixel ? PixelPadding : PaperPadding;
+        var side = pixel ? PixelPlate.Cell : 0;
+        return new Thickness(side, full.Top, side, full.Bottom);
+    }
+
+    private static Thickness BodyMargin(bool pixel)
+    {
+        var full = pixel ? PixelPadding : PaperPadding;
+        var side = pixel ? PixelPlate.Cell : 0;
+        return new Thickness(full.Left - side, 0, full.Right - side, 0);
+    }
+
+    /// 仅在卡片处于可滚动态且未关闭时开启命中，让鼠标滚轮直接落到 _scroller；
+    /// _stage 不设 Background、_plate.IsHitTestVisible = false，保证外围 24 DIP MotionMargin 透明区永不拦截点击；
+    /// 不可滚动态或关闭动画期间恢复全穿透，避免影响底层窗口与透明区点击测试。
+    private void SetInteractive(bool interactive)
+    {
+        _popup.IsHitTestVisible = interactive;
+        _stage.IsHitTestVisible = interactive;
+        _card.IsHitTestVisible = interactive;
+        _card.Background = interactive ? TransparentHitBrush : null;
     }
 
     /// Open and not on its way out.
@@ -241,6 +287,7 @@ internal sealed partial class HoverCard : IDisposable
         if (_closing) return;
         _closing = true;
         _refresh = null;
+        SetInteractive(false);
         if (shown.Pixel)
         {
             // The content goes and a ghost at half the card is left at the
@@ -270,33 +317,60 @@ internal sealed partial class HoverCard : IDisposable
     private static bool SamePresentation(Request a, Request b) =>
         a.Key == b.Key && a.Anchor == b.Anchor && SameFrame(a, b);
 
-    private void Present(Request request)
+    private void Present(Request request, bool resetScroll = false, double? restoreScrollOffset = null)
     {
         _pixelPlate.Visibility = request.Pixel ? Visibility.Visible : Visibility.Collapsed;
         _paper.Visibility = request.Pixel ? Visibility.Collapsed : Visibility.Visible;
+        var sameIdentity = _displayed?.Identity == request.Identity;
         var room = Room(request);
         if (_contentKey != request.Key || _room != room)
         {
+            var savedOffset = restoreScrollOffset ?? (!resetScroll && sameIdentity ? CurrentScrollOffset() : 0);
+            CancelPendingScrollRestore();
             _dark = request.Dark;
             _paperInk = !request.Pixel;
-            _card.Padding = request.Pixel ? PixelPadding : PaperPadding;
+            var cardPadding = CardPadding(request.Pixel);
+            _card.Padding = cardPadding;
+            _body.Margin = BodyMargin(request.Pixel);
             Build(request);
-            _card.Width = _host.Width = _width;
             _room = room;
             _builds++;
-            _card.Measure(new Size(_width, double.PositiveInfinity));
-            _contentSize = _card.DesiredSize;
+            // 两步精确测量：_body 携带水平 Margin，可用宽度传 _scroller 内宽（_width - cardPadding 左右），
+            // Measure 自动扣除水平 Margin 后按实际列宽排版；上下 Margin 为 0，DesiredSize.Height 即内容自然高。
+            var scrollerWidth = Math.Max(0, _width - cardPadding.Left - cardPadding.Right);
+            _body.Measure(new Size(scrollerWidth, double.PositiveInfinity));
+            var heightResult = HoverCardLayout.ResolveHeight(_body.DesiredSize.Height, cardPadding.Top, cardPadding.Bottom, request.Area.Height);
+            _scrollable = heightResult.Scrollable;
+            _scroller.VerticalScrollMode = _scrollable ? ScrollMode.Auto : ScrollMode.Disabled;
+            _scroller.VerticalScrollBarVisibility = _scrollable ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
+            // 非滚动态不硬锁 _scroller / _card 高度，保证 Classic M4 收缩动画自然过渡；仅滚动态锁视口与卡片高度。
+            _scroller.Height = _scrollable ? heightResult.ViewportHeight : double.NaN;
+            _card.Width = _host.Width = _width;
+            _card.Height = _scrollable ? heightResult.CardHeight : double.NaN;
+            _host.Height = _plate.Height = heightResult.CardHeight;
+            _contentSize = new Size(_width, heightResult.CardHeight);
             _measures++;
             _contentKey = request.Key;
-            _host.Height = _contentSize.Height;
-            _plate.Height = _contentSize.Height;
-            _size.InsertScalar("TargetHeight", (float)Math.Max(1, _contentSize.Height));
+            _size.InsertScalar("TargetHeight", (float)Math.Max(1, heightResult.CardHeight));
+            if (!_scrollable || resetScroll || !sameIdentity || savedOffset <= 0)
+            {
+                _scroller.ChangeView(null, 0, null, disableAnimation: true);
+            }
+            else
+            {
+                ScheduleScrollRestore(_scroller, savedOffset);
+            }
         }
+        else if (resetScroll)
+        {
+            CancelPendingScrollRestore();
+            _scroller.ChangeView(null, 0, null, disableAnimation: true);
+        }
+        SetInteractive(_popup.IsOpen && _scrollable && !_closing);
         var aim = _aim = request.Anchor.Y + request.Anchor.Height / 2;
-        var top = Math.Clamp(aim - _contentSize.Height / 2, request.Area.Top + 6,
-            Math.Max(request.Area.Top + 6, request.Area.Bottom - 6 - _contentSize.Height));
-        var left = request.CharacterRight ? request.Anchor.Left - Gap - _width : request.Anchor.Right + Gap;
-        left = Math.Clamp(left, request.Area.Left + 6, Math.Max(request.Area.Left + 6, request.Area.Right - 6 - _width));
+        var top = HoverCardLayout.ClampTop(aim, _contentSize.Height, request.Area.Top, request.Area.Bottom);
+        var preferredLeft = request.CharacterRight ? request.Anchor.Left - Gap - _width : request.Anchor.Right + Gap;
+        var left = HoverCardLayout.ClampLeft(preferredLeft, _width, request.Area.Left, request.Area.Right);
         _bounds = new Rect(Pixels.Snap(left, request.Scale), Pixels.Snap(top, request.Scale), _width, _contentSize.Height);
         _travelTop = Math.Min(_bounds.Top, _popup.IsOpen ? _travelTop : _bounds.Top);
         _travelBottom = Math.Max(_bounds.Bottom, _popup.IsOpen ? _travelBottom : _bounds.Bottom);
@@ -307,6 +381,69 @@ internal sealed partial class HoverCard : IDisposable
             (float)Math.Clamp(aim - _bounds.Top, 0, _bounds.Height), 0);
         _displayed = request;
         DrawRest(request);
+    }
+
+    private double CurrentScrollOffset() => _pendingScrollOffset ?? (_scrollable ? _scroller.VerticalOffset : 0);
+
+    private void ScheduleScrollRestore(ScrollViewer scroller, double offset)
+    {
+        CancelPendingScrollRestore();
+        _pendingScrollOffset = offset;
+        _scrollRestoreTarget = scroller;
+        if (scroller.ScrollableHeight > 0)
+        {
+            ApplyPendingScrollRestore();
+            return;
+        }
+        scroller.LayoutUpdated += OnScrollRestoreLayoutUpdated;
+        scroller.ViewChanged += OnScrollRestoreViewChanged;
+    }
+
+    private void OnScrollRestoreLayoutUpdated(object? sender, object e)
+    {
+        if (_disposed || _scrollRestoreTarget is not { } scroller || !ReferenceEquals(_scroller, scroller) || !_scrollable)
+        {
+            CancelPendingScrollRestore();
+            return;
+        }
+        if (scroller.ScrollableHeight > 0)
+        {
+            ApplyPendingScrollRestore();
+        }
+        else if (scroller.ExtentHeight > 0)
+        {
+            // 已完成首次布局但无可滚动高度，及时解绑避免残留监听。
+            CancelPendingScrollRestore();
+        }
+    }
+
+    private void OnScrollRestoreViewChanged(object? sender, ScrollViewerViewChangedEventArgs e)
+    {
+        // 用户在恢复生效前已主动滚轮，放弃恢复旧偏移避免把视图拉回。
+        if (_scrollRestoreTarget is { } scroller && scroller.VerticalOffset > 0.5)
+        {
+            CancelPendingScrollRestore();
+        }
+    }
+
+    private void ApplyPendingScrollRestore()
+    {
+        var scroller = _scrollRestoreTarget;
+        var offset = _pendingScrollOffset;
+        CancelPendingScrollRestore();
+        if (scroller is null || offset is null || _disposed || !ReferenceEquals(_scroller, scroller) || !_scrollable) return;
+        scroller.ChangeView(null, Math.Min(offset.Value, scroller.ScrollableHeight), null, disableAnimation: true);
+    }
+
+    private void CancelPendingScrollRestore()
+    {
+        if (_scrollRestoreTarget is { } scroller)
+        {
+            scroller.LayoutUpdated -= OnScrollRestoreLayoutUpdated;
+            scroller.ViewChanged -= OnScrollRestoreViewChanged;
+            _scrollRestoreTarget = null;
+        }
+        _pendingScrollOffset = null;
     }
 
     /// The plate at the card's own size, aimed at its bot.
@@ -374,13 +511,20 @@ internal sealed partial class HoverCard : IDisposable
     /// new content is built in its place.
     private Border Detach()
     {
+        CancelPendingScrollRestore();
         if (_outgoing is { } previous) Drop(previous);
-        var old = _body;
-        _card.Child = _body = new StackPanel();
+        var oldScroller = _scroller;
+        oldScroller.IsHitTestVisible = false;
+        oldScroller.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+        _body = new StackPanel();
+        _scroller = CreateScroller();
+        _scroller.Content = _body;
+        _card.Child = _scroller;
         var layer = new Border
         {
-            Child = old,
+            Child = oldScroller,
             Width = _width,
+            Height = _scrollable ? _contentSize.Height : double.NaN,
             Padding = _card.Padding,
             VerticalAlignment = VerticalAlignment.Top,
             IsHitTestVisible = false,
@@ -393,6 +537,7 @@ internal sealed partial class HoverCard : IDisposable
     private void Drop(Border layer)
     {
         _host.Children.Remove(layer);
+        if (layer.Child is ScrollViewer scroller) scroller.Content = null;
         layer.Child = null;
         if (_outgoing == layer) _outgoing = null;
     }
@@ -400,13 +545,13 @@ internal sealed partial class HoverCard : IDisposable
     /// The pixel panels' paper: warm white, or a deep ink in dark mode.
     internal static Windows.UI.Color PixelFill(bool dark) => Brand.Rgb(dark ? 0x1F2027u : 0xFFFDF7u);
 
-    private void ExtendStage(Rect bounds, Request request)
+    private void ExtendStage(Rect bounds, Request request, bool shrink = false)
     {
         var left = Math.Max(request.Area.Left, bounds.Left - MotionMargin);
         var top = Math.Max(request.Area.Top, bounds.Top - MotionMargin);
         var right = Math.Min(request.Area.Right, bounds.Right + MotionMargin);
         var bottom = Math.Max(top + bounds.Height, Math.Min(request.Area.Bottom, bounds.Bottom + MotionMargin));
-        if (_stageBounds is { } old)
+        if (!shrink && _stageBounds is { } old)
         {
             left = Math.Min(left, old.Left);
             top = Math.Min(top, old.Top);
@@ -430,7 +575,7 @@ internal sealed partial class HoverCard : IDisposable
 
     private Vector3 Target => new((float)_bounds.Left, (float)_bounds.Top, 0);
 
-    private void Rest()
+    private void Rest(bool shrinkStage = true)
     {
         _motion?.Stop();
         _motion = null;
@@ -446,13 +591,21 @@ internal sealed partial class HoverCard : IDisposable
             text.Translation = Vector3.Zero;
         }
         _swapping.Clear();
+        _card.Height = _scrollable ? _contentSize.Height : double.NaN;
         _host.Height = _plate.Height = _contentSize.Height;
         _host.Opacity = 1;
         _host.Scale = Vector3.One;
         _host.Translation = Target;
         _card.Opacity = 1;
         _card.Visibility = Visibility.Visible;
-        if (_displayed is { } shown) DrawRest(shown);
+        if (_displayed is { } shown)
+        {
+            DrawRest(shown);
+            // 动画落定后收缩 _stageBounds 到当前卡片紧贴范围，避免历史并集残留幽灵空白区；
+            // 跨宽切卡（SwitchWidth）起手归位时传 shrinkStage: false，避免截断正在淡出的旧卡。
+            if (shrinkStage && _popup.IsOpen && !_closing) ExtendStage(_bounds, shown, shrink: true);
+        }
+        SetInteractive(_popup.IsOpen && !_closing && _scrollable);
         SettleHeight();
         _travelTop = _bounds.Top;
         _travelBottom = _bounds.Bottom;
@@ -461,7 +614,11 @@ internal sealed partial class HoverCard : IDisposable
     private void Close()
     {
         _generation++;
+        CancelPendingScrollRestore();
         _popup.IsOpen = false;
+        _scrollable = false;
+        SetInteractive(false);
+        _scroller.ChangeView(null, 0, null, disableAnimation: true);
         // 标记动画（和减少动效的开关）只在构建时启动：关掉以后再打开同样的内容也要重建。
         _contentKey = null;
         _shortened.Clear();

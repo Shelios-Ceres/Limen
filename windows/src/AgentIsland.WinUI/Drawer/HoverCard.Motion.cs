@@ -16,9 +16,10 @@ internal sealed partial class HoverCard
     /// fades in.
     private void Open(Request request)
     {
-        Present(request);
+        Present(request, resetScroll: true);
         Rest();
         _popup.IsOpen = true;
+        SetInteractive(_scrollable);
         if (request.Pixel)
         {
             if (request.ReducedMotion) return;
@@ -81,7 +82,7 @@ internal sealed partial class HoverCard
         _refresh = null;
         if (request.ReducedMotion)
         {
-            Present(request);
+            Present(request, resetScroll: true);
             CompletePresentation();
             return;
         }
@@ -96,7 +97,7 @@ internal sealed partial class HoverCard
                 if (!swapped)
                 {
                     swapped = true;
-                    Present(request);
+                    Present(request, resetScroll: true);
                     Whole();
                     SettleHeight();
                 }
@@ -113,11 +114,12 @@ internal sealed partial class HoverCard
         var height = _plateHeight;
         var aim = _aim;
         var reach = _reach;
+        var fromOpacity = _card.Opacity;
         var outgoing = Detach();
-        Present(request);
+        Present(request, resetScroll: true);
         if (Math.Abs(_width - width) > 0.5)
         {
-            SwitchWidth(request, outgoing, new Rect(left, top, width, height), aim - top, reach);
+            SwitchWidth(request, outgoing, new Rect(left, top, width, height), aim - top, reach, fromOpacity);
             return;
         }
         Whole();
@@ -126,6 +128,8 @@ internal sealed partial class HoverCard
         var height1 = _contentSize.Height;
         var aim1 = _aim;
         var reach1 = request.Sections.Count == 1 ? TailReach : 0;
+        _host.Height = _plate.Height = Math.Max(height, height1);
+        var padding = _card.Padding.Bottom;
         Play(250, t =>
         {
             var e = Motion.InOut(t / 250);
@@ -133,8 +137,9 @@ internal sealed partial class HoverCard
             var h = Lerp(height, height1, e);
             _host.Translation = new Vector3((float)_bounds.Left, (float)y, 0);
             DrawPaper(request, h, Lerp(aim, aim1, e) - y, Lerp(reach, reach1, e));
-            _size.InsertScalar("Height", (float)Math.Max(1, h));
-            outgoing.Opacity = (float)(1 - Motion.Linear(t / 83));
+            _size.InsertScalar("Height", (float)Math.Max(1, h - padding));
+            outgoing.Clip = new RectangleGeometry { Rect = new Rect(0, 0, _width, Math.Max(0, h - padding)) };
+            outgoing.Opacity = (float)(fromOpacity * (1 - Motion.Linear(t / 83)));
             _card.Opacity = (float)Motion.Linear((t - 42) / 167);
         }, () =>
         {
@@ -148,10 +153,12 @@ internal sealed partial class HoverCard
     /// the old card fades out over 83 ms on its own paper while the new one
     /// opens (M3) from 42 ms, the new over the old, and the card never reads
     /// blank. old is the old paper in drawer DIPs, aim and reach its tail's.
-    private void SwitchWidth(Request request, Border outgoing, Rect old, double aim, double reach)
+    private void SwitchWidth(Request request, Border outgoing, Rect old, double aim, double reach, double fromOpacity)
     {
         _host.Children.Remove(outgoing);
         _outgoing = null;
+        outgoing.Opacity = fromOpacity;
+        outgoing.Clip = new RectangleGeometry { Rect = new Rect(0, 0, old.Width, Math.Max(0, old.Height - outgoing.Padding.Bottom)) };
         var paper = new PaperPlate();
         paper.Set(old.Width, old.Height, radius: 16, halfBase: 10, reach: reach, pointLeft: !request.CharacterRight,
             tailY: reach > 0.01 ? aim : null, ClassicTokens.Get("Paper", request.Dark), ClassicTokens.Get("Hairline", request.Dark));
@@ -166,7 +173,7 @@ internal sealed partial class HoverCard
         Canvas.SetLeft(leaving, Canvas.GetLeft(_host));
         Canvas.SetTop(leaving, Canvas.GetTop(_host));
         _stage.Children.Insert(0, leaving);
-        Rest();
+        Rest(shrinkStage: false);
         Play(42 + 250, t =>
         {
             leaving.Opacity = (float)(1 - Motion.Linear(t / 83));
@@ -183,7 +190,11 @@ internal sealed partial class HoverCard
         if (_leaving is not { } leaving) return;
         _leaving = null;
         _stage.Children.Remove(leaving);
-        foreach (var layer in leaving.Children.OfType<Border>()) layer.Child = null;
+        foreach (var layer in leaving.Children.OfType<Border>())
+        {
+            if (layer.Child is ScrollViewer scroller) scroller.Content = null;
+            layer.Child = null;
+        }
         leaving.Children.Clear();
     }
 
@@ -201,10 +212,12 @@ internal sealed partial class HoverCard
         var height = _plateHeight;
         var aim = _aim;
         var reach = _reach;
+        var wasScrollable = _scrollable;
+        var savedOffset = CurrentScrollOffset();
         // Read before the old content leaves the card, which resets its sizes.
         var olds = Texts(_body).Select(text => (Text: text, Slot: text.DesiredSize.Height)).ToList();
         var outgoing = Detach();
-        Present(request);
+        Present(request, resetScroll: false, restoreScrollOffset: savedOffset);
         if (Math.Abs(_width - width) > 0.5)
         {
             // The all-agents card gained or lost a column: it swaps at once.
@@ -221,7 +234,8 @@ internal sealed partial class HoverCard
         // slots (rounded, margins in) of those that changed.
         var news = Texts(_body).ToList();
         var swaps = new List<(FrameworkElement Old, FrameworkElement New, double From, double To, Thickness Margin)>();
-        var whole = olds.Count != news.Count;
+        // 旧卡或新卡处于滚动态时直接走整卡 cross-fade，避免逐行文本 swap 与滚动偏移错位。
+        var whole = wasScrollable || _scrollable || olds.Count != news.Count;
         if (!whole)
         {
             for (var i = 0; i < olds.Count; i++)

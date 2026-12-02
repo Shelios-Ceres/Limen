@@ -13,7 +13,7 @@ namespace AgentIsland.WinUI.Drawer;
 // What the card holds: its sections, rows, columns and texts, in either style, and the inks they use.
 internal sealed partial class HoverCard
 {
-    /// The room the all-agents card has: its height on the screen, and its
+    /// The room the all-agents card has: its 78% capped height on the screen, and its
     /// width beside the drawer. One character's card needs none.
     private static Size Room(Request request)
     {
@@ -21,7 +21,7 @@ internal sealed partial class HoverCard
         var beside = request.CharacterRight
             ? request.Anchor.Left - Gap - request.Area.Left
             : request.Area.Right - request.Anchor.Right - Gap;
-        return new Size(Math.Max(0, beside - 6), Math.Max(0, request.Area.Height - 12));
+        return new Size(Math.Max(0, beside - HoverCardLayout.AreaMargin), HoverCardLayout.MaxCardHeight(request.Area.Height));
     }
 
     // The room the content was built for.

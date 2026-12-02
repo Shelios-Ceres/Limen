@@ -72,26 +72,29 @@ internal sealed partial class HoverCard
         var parts = Metrics(metrics);
         Faced(parts.Line);
         _metricParts[row.Id] = parts;
-        if (!_metricsBelow.Contains(row.Id))
+        var hasSpeed = metrics.Speed is not null;
+        TextBlock? inlineText = null;
+        var placeBelow = _metricsBelow.ShouldPlaceBelow(row.Id, hasSpeed, () =>
         {
             var (text, fits) = Activity(row, room - Wide(parts.Line) - MetricsGap, withObject: false);
-            if (fits)
-            {
-                var second = new Grid { Margin = new Thickness(Mark, 0, 0, 0), ColumnSpacing = MetricsGap };
-                second.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                second.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                Place(second, text, 0, 0);
-                parts.Line.HorizontalAlignment = HorizontalAlignment.Right;
-                parts.Line.VerticalAlignment = VerticalAlignment.Center;
-                Place(second, parts.Line, 0, 1);
-                stack.Children.Add(second);
-                return stack;
-            }
-            // 短词也放不下：指标挪到第 3 行，卡关闭前不再挪回来。
-            _metricsBelow.Add(row.Id);
-            // 上面按变窄的宽度量时记下的“要用短词”不作数：第 3 行有整行宽度，重新按整行量。
-            _shortened.Remove(row.Id);
+            if (!fits) return false;
+            inlineText = text;
+            return true;
+        });
+        if (!placeBelow && inlineText is not null)
+        {
+            var second = new Grid { Margin = new Thickness(Mark, 0, 0, 0), ColumnSpacing = MetricsGap };
+            second.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            second.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Place(second, inlineText, 0, 0);
+            parts.Line.HorizontalAlignment = HorizontalAlignment.Right;
+            parts.Line.VerticalAlignment = VerticalAlignment.Center;
+            Place(second, parts.Line, 0, 1);
+            stack.Children.Add(second);
+            return stack;
         }
+        // 上面按变窄的宽度量时记下的“要用短词”不作数：第 3 行有整行宽度，重新按整行量。
+        _shortened.Remove(row.Id);
         var said = Activity(row, room, withObject: false).Text;
         said.Margin = new Thickness(Mark, 0, 0, 0);
         stack.Children.Add(said);
@@ -143,8 +146,9 @@ internal sealed partial class HoverCard
     // 第二行里状态词和指标之间的间距。
     private const double MetricsGap = 8;
 
-    // 指标挪到第 3 行的主对话，和各主对话指标里的文字块（按任务 id，卡内容没变时原地换数字）。
-    private readonly HashSet<string> _metricsBelow = new();
+    // 指标挪到第 3 行的主对话记忆（按任务 id + 是否有速度区分，速度消失后允许回弹同行），
+    // 和各主对话指标里的文字块（按任务 id，卡内容没变时原地换数字）。
+    private readonly MetricsWrapMemory _metricsBelow = new();
     private readonly Dictionary<string, MetricParts> _metricParts = new();
 
     /// 一行指标的各个部分：“缓存 92% · 41 tok/s”。标签、分隔和单位用三级墨色，数字用二级；

@@ -45,6 +45,7 @@ internal sealed partial class DrawerWindow
             if (_card.IsOpen)
             {
                 if (bot != _cardBot) OpenCard(bot);
+                else _cardClose.Stop();
             }
             else if (!_cardIntent.IsRunning) _cardIntent.Start();
         };

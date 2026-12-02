@@ -91,13 +91,9 @@ public sealed record StatusQuota(IReadOnlyList<StatusQuotaWindow> Windows, bool 
 
 public static class StatusTaskRows
 {
-    /// 每个 agent 分段最多显示的主对话（设计稿 §2.3）。
-    public const int MaxConversations = 3;
-    public const int ClassicMaxLines = 10;
-    public const int PixelMaxLines = 8;
     /// 子项不超过这么多就全部显示；超过时只露 FoldShown 条（等你和出错的一定露出）。
-    public const int FoldAbove = 3;
-    public const int FoldShown = 2;
+    public const int FoldAbove = 5;
+    public const int FoldShown = 4;
     /// 刚完成的子任务显示多久。
     public static readonly TimeSpan DoneShownFor = TimeSpan.FromSeconds(60);
     /// 主对话的“等你回复”和出错显示多久（和 StatusWaitingList.ClassicFor 一致）。
@@ -130,34 +126,15 @@ public static class StatusTaskRows
             .OfType<string>()
             .ToHashSet(StringComparer.Ordinal);
         mains = mains.Where(main => !nested.Contains(main.Session.Id)).ToList();
-        // 挑哪几个对话露出来，按它连同子任务里最紧急的状态：子任务在等你或出错的对话不会被收进“+N 个对话”。
-        var all = mains.Select(main => new Tree(main, Visible(main.Session.Children, now, conversations, 1))).ToList();
-        var shown = all
-            .OrderBy(tree => tree.Rank)
-            .ThenByDescending(tree => tree.Main.Session.Modified)
-            .Take(MaxConversations)
+        // 所有活跃/未过期主对话全部展开显示，按连同子任务里最紧急的状态 + 会话 Id 稳定排序；
+        // 不再按旧的 3 条上限截断或按固定行数预算压扁子任务，超高时由悬浮卡的 78% 限高与滚动/分栏承载。
+        var shown = mains
+            .Select(main => new Tree(main, Visible(main.Session.Children, now, conversations, 1)))
             .OrderBy(tree => tree.Rank)
             .ThenBy(tree => tree.Main.Session.Id, StringComparer.Ordinal)
             .ToList();
-        var hidden = all.Except(shown).ToList();
-        var budget = (pixel ? PixelMaxLines : ClassicMaxLines) - (hidden.Count > 0 ? 1 : 0);
-        // 超出总行数：从子项最多的那个对话开始，一次少露一棵层级 1 的子树。
-        while (shown.Sum(tree => tree.Lines()) > budget)
-        {
-            var tree = shown.Where(t => t.CanShrink()).OrderByDescending(t => t.Lines()).FirstOrDefault();
-            if (tree is null) break;
-            tree.Shrink();
-        }
         var rows = new List<StatusTaskRow>();
         foreach (var tree in shown) rows.AddRange(tree.Rows());
-        if (hidden.Count > 0)
-        {
-            rows.Add(new StatusTaskRow("more-conversations", StatusRowKind.MoreConversations, 0,
-                L10n.TrFormat("+{0} more conversations", hidden.Count), StatusTaskState.Running, "")
-            {
-                Hidden = hidden.Aggregate(default(StatusTally), (sum, tree) => sum + tree.Tally()),
-            });
-        }
         return rows;
     }
 
@@ -357,35 +334,19 @@ public static class StatusTaskRows
 
     private static int DefaultLimit(int count) => count <= FoldAbove ? count : FoldShown;
 
-    /// 一个主对话和它露出来的子任务。Limit 是层级 1 列表还能露几条，超出总行数时逐条减少。
+    /// 一个主对话和它露出来的子任务。每层按 FoldAbove / FoldShown 独立折叠，不再受总行数预算压扁。
     private sealed class Tree(MainTask main, List<Node> kids)
     {
-        private int _limit = DefaultLimit(kids.Count);
-        private readonly int _urgent = kids.Count(kid => kid.EffectiveRank <= 1);
-
         public MainTask Main => main;
 
         /// 这个对话连同子任务里最紧急的状态。
         public int Rank => kids.Select(kid => kid.EffectiveRank).Append(StatusTaskRows.Rank(main.Row.State)).Min();
 
-        /// 整个对话收起来时，它在汇总里占的份：主对话自己，加上子任务里等你和出错的。
-        public StatusTally Tally() => StatusTaskRows.Tally(new[] { main.Row }) + Urgent(kids);
-
-        private static StatusTally Urgent(IEnumerable<Node> nodes) => nodes.Aggregate(default(StatusTally), (sum, node) => sum
-            + new StatusTally(node.State == StatusTaskState.NeedsYou ? 1 : 0, node.State == StatusTaskState.Error ? 1 : 0, 0)
-            + Urgent(node.Kids));
-
-        public bool CanShrink() => _limit > Math.Max(0, _urgent) && kids.Count > 0;
-
-        public void Shrink() => _limit--;
-
-        public int Lines() => Rows().Sum(row => row.IsMain ? 2 : 1);
-
         public IEnumerable<StatusTaskRow> Rows()
         {
             yield return main.Row;
             var session = main.Session;
-            foreach (var row in List(session.Id, kids, _limit, 1, session.ChildrenOmitted, session.ChildrenOmittedRunning)) yield return row;
+            foreach (var row in List(session.Id, kids, DefaultLimit(kids.Count), 1, session.ChildrenOmitted, session.ChildrenOmittedRunning)) yield return row;
         }
 
         private static IEnumerable<StatusTaskRow> List(string parent, List<Node> nodes, int limit, int depth, int omitted, int omittedRunning)

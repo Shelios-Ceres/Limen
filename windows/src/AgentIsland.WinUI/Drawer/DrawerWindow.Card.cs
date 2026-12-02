@@ -127,15 +127,16 @@ internal sealed partial class DrawerWindow
         return area;
     }
 
-    /// Closes the card once the pointer is off every character; the region
-    /// clips the window, so leaving one circle for the next exits it first.
+    /// Closes the card once the pointer is off every character and off the card;
+    /// the region clips the window, so leaving one circle for the next exits it first.
     private void CloseCardUnlessHovered()
     {
         _cardClose.Stop();
-        // D5：全员卡在指针停在卡上时不自动关，离开后再过一秒关。
-        if (_cardBot is null && CursorOnCard())
+        // 指针停在卡片本体上时保持打开（支持单角色卡与全员卡滚轮浏览长任务列表）：
+        // 全员卡沿用 D5 的 1 秒复查间隔，单角色卡按 250ms 周期复查，指针离开卡片和机器人后自动关闭不挂死。
+        if (CursorOnCard())
         {
-            _cardClose.Interval = TimeSpan.FromSeconds(1);
+            _cardClose.Interval = _cardBot is null ? TimeSpan.FromSeconds(1) : TimeSpan.FromMilliseconds(250);
             _cardClose.Start();
             return;
         }
@@ -148,7 +149,7 @@ internal sealed partial class DrawerWindow
         _cardBot = null;
     }
 
-    /// 卡本身不接指针（穿透），所以按指针的屏幕位置换算成抽屉的 DIP 去比卡的范围。
+    /// 按指针的屏幕位置换算成抽屉的 DIP 去比对卡片本体范围（与卡片是否可滚动命中解耦，离开后可靠关闭）。
     private bool CursorOnCard()
     {
         if (!Platform.Win32.GetCursorPos(out var cursor)) return false;

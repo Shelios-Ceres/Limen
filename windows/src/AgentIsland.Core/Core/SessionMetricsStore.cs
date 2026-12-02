@@ -12,8 +12,8 @@ public sealed class SessionMetricsStore
     /// 数字最多这么久更新一次（设计稿 §4.2）。
     public static readonly TimeSpan Interval = TimeSpan.FromSeconds(5);
 
-    /// 同时读的会话数上限：卡上本来也最多露出几个主对话。
-    private const int MaxSessions = 12;
+    /// 同时读的会话数上限：活跃主对话全部展开显示，放宽到 20 个。
+    private const int MaxSessions = 20;
 
     private sealed class Entry(string path, SessionMetricsFile file)
     {

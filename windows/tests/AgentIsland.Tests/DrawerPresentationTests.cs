@@ -20,6 +20,9 @@ public static class DrawerPresentationTests
             ("pixel card rebuilds across DPI changes", TestPixelScale),
             ("glass card keeps its DPI-independent content cache", TestGlassScale),
             ("the card rebuilds for its task rows, not for notes it no longer shows", TestTaskKey),
+            ("hover card caps height at 78% of work area and enables scroll only when overflowed", TestHoverCardHeightAndScroll),
+            ("hover card clamps vertically and horizontally inside the work area without overflowing bottom", TestHoverCardClampPosition),
+            ("metrics wrap memory rebounds to inline once speed disappears, while staying stable within the same shape", TestMetricsWrapMemory),
         };
         foreach (var (name, test) in tests)
         {
@@ -141,4 +144,80 @@ public static class DrawerPresentationTests
     private static void TestGlassScale() =>
         Expect(HoverCardContentKey.Create(Sections, false, false, 1) == HoverCardContentKey.Create(Sections, false, false, 1.5),
             "system-font content does not rebuild solely for scale");
+
+    private static void TestHoverCardHeightAndScroll()
+    {
+        // 标准 1080p 工作区（1040 DIP）：Math.Floor((1040 - 12) * 0.78) = 801
+        Expect(HoverCardLayout.MaxCardHeight(1040), 801.0);
+        // 150% DPI 常见工作区高度（693 DIP）：Math.Floor((693 - 12) * 0.78) = 531
+        Expect(HoverCardLayout.MaxCardHeight(693), 531.0);
+        // 超矮窗口触发最小限高保护 120 DIP
+        Expect(HoverCardLayout.MaxCardHeight(120), 120.0);
+        Expect(HoverCardLayout.MaxCardHeight(0), 120.0);
+
+        // 未超限：精准贴合内容、关闭滚动
+        var fits = HoverCardLayout.ResolveHeight(naturalBodyHeight: 300, paddingTop: 13, paddingBottom: 14, areaHeight: 1040);
+        Expect(!fits.Scrollable, "content under 78% cap must not scroll");
+        Expect(fits.CardHeight, 327.0);
+        Expect(fits.ViewportHeight, 300.0);
+
+        // 恰好等于限高：仍不滚动
+        var exact = HoverCardLayout.ResolveHeight(naturalBodyHeight: 774, paddingTop: 13, paddingBottom: 14, areaHeight: 1040);
+        Expect(!exact.Scrollable, "exact cap fits without scroll");
+        Expect(exact.CardHeight, 801.0);
+        Expect(exact.ViewportHeight, 774.0);
+
+        // 超过限高：锁定 78% 上限、启用滚动，视口高度扣除上下内边距
+        var overflow = HoverCardLayout.ResolveHeight(naturalBodyHeight: 1200, paddingTop: 14, paddingBottom: 14, areaHeight: 1040);
+        Expect(overflow.Scrollable, "overflowing content enables vertical scroll");
+        Expect(overflow.CardHeight, 801.0);
+        Expect(overflow.ViewportHeight, 773.0);
+    }
+
+    private static void TestHoverCardClampPosition()
+    {
+        // 靠底部机器人瞄准时，卡片底边不超过 areaBottom - 6
+        var topBottom = HoverCardLayout.ClampTop(aim: 1000, cardHeight: 801, areaTop: 0, areaBottom: 1040);
+        Expect(topBottom, 233.0);
+        Expect(topBottom + 801 <= 1040 - 6, "card must not overflow work area bottom");
+
+        // 靠顶部机器人瞄准时，卡片顶边不小于 areaTop + 6
+        var topTop = HoverCardLayout.ClampTop(aim: 40, cardHeight: 400, areaTop: 20, areaBottom: 1040);
+        Expect(topTop, 26.0);
+
+        // 中部瞄准时居中对齐
+        var topMid = HoverCardLayout.ClampTop(aim: 500, cardHeight: 200, areaTop: 0, areaBottom: 1040);
+        Expect(topMid, 400.0);
+
+        // 水平方向限制在安全边距内
+        Expect(HoverCardLayout.ClampLeft(preferredLeft: -50, cardWidth: 336, areaLeft: 0, areaRight: 1920), 6.0);
+        Expect(HoverCardLayout.ClampLeft(preferredLeft: 1800, cardWidth: 336, areaLeft: 0, areaRight: 1920), 1578.0);
+    }
+
+    private static void TestMetricsWrapMemory()
+    {
+        var memory = new MetricsWrapMemory();
+        var calls = 0;
+
+        // 1) 带速度时放不下 → 折到第 3 行并记住 (id, hasSpeed=true)
+        Expect(memory.ShouldPlaceBelow("row-1", hasSpeed: true, () => { calls++; return false; }), "wraps when speed does not fit");
+        Expect(calls, 1);
+
+        // 2) 同态（仍带速度）即使状态词短暂变短也不回弹，防止来回跳动
+        Expect(memory.ShouldPlaceBelow("row-1", hasSpeed: true, () => { calls++; return true; }), "stays wrapped in same speed state");
+        Expect(calls, 1);
+
+        // 3) 2 分钟后速度消失（只剩 Cache XX%，hasSpeed=false）→ 重新测量并回弹回单行
+        Expect(!memory.ShouldPlaceBelow("row-1", hasSpeed: false, () => { calls++; return true; }), "rebounds inline when speed disappears and cache fits");
+        Expect(calls, 2);
+
+        // 4) 如果速度重新出现（hasSpeed=true）→ 稳定回到第 3 行
+        Expect(memory.ShouldPlaceBelow("row-1", hasSpeed: true, () => { calls++; return true; }), "remains wrapped when speed returns");
+        Expect(calls, 2);
+
+        // 5) 关闭卡片 Clear() 后完全重置
+        memory.Clear();
+        Expect(!memory.ShouldPlaceBelow("row-1", hasSpeed: true, () => { calls++; return true; }), "clear resets wrap memory");
+        Expect(calls, 3);
+    }
 }

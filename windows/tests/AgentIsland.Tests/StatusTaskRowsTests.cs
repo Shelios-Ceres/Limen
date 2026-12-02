@@ -22,16 +22,16 @@ public static class StatusTaskRowsTests
                 ("D4: a finished turn waits on you, an error is an error, both for fifteen minutes", FinishedAndFailed),
                 ("an open prompt and unread mail wait on you; an idle session has no row", PromptAndMail),
                 ("subagents hang one level in, their own children two levels in", Nesting),
-                ("past three children two show, errors and waits first, and the fold counts what runs", FoldPicksUrgent),
-                ("of equals the earliest started show, in start order", FoldKeepsEarliest),
+                ("past five children four show, errors and waits first, and the fold counts what runs", FoldPicksUrgent),
+                ("up to five children all show; past five the earliest four show in start order", FoldKeepsEarliest),
                 ("every child that errs or waits shows, however many", UrgentAlwaysShows),
                 ("a finished subtask shows for a minute", DoneForAMinute),
                 ("what the scan left unexpanded is counted in the fold", OmittedCounted),
                 ("a side conversation under its parent is not listed again", SideConversationOnce),
                 ("D4: a side conversation whose turn ended waits on you under its parent, past the minute a done subtask gets", SideConversationWaits),
                 ("a fold never stands for one row alone", FoldNeverForOne),
-                ("past three conversations the rest are one row", MoreConversations),
-                ("a section keeps to its line budget by folding the lowest subtrees", LineBudget),
+                ("all active conversations expand without a 3-conversation cap, while Tally keeps MoreConversations compatibility", AllConversationsExpanded),
+                ("multiple conversations keep their subtrees without old line-budget squashing", SubtreesNotSquashedByOldLineBudget),
                 ("names are cleaned to one line, and missing names say what they are", Names),
                 ("a Chinese title stays as written in English", ChineseTitleKept),
                 ("the panel summary counts what needs you and what runs", Summary),
@@ -131,60 +131,87 @@ public static class StatusTaskRowsTests
         Expect(rows[1].Word, "Working");
     }
 
-    private static TaskNode[] Five(params TaskNodeState[] states) =>
+    private static TaskNode[] ManyNodes(params TaskNodeState[] states) =>
         states.Select((state, i) => Node("n" + i, state, 100 - i * 10)).ToArray();
 
     private static void FoldPicksUrgent()
     {
         var session = Session("a", ActivityState.Working) with
         {
-            Children = Five(TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Error, TaskNodeState.Running, TaskNodeState.WaitingOnYou),
+            Children = ManyNodes(
+                TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Error,
+                TaskNodeState.Running, TaskNodeState.WaitingOnYou, TaskNodeState.Running, TaskNodeState.Running),
         };
         var rows = Rows(session);
-        Expect(string.Join(",", rows.Skip(1).Select(r => r.Id)), "n2,n4,claude:a/more");
-        Expect(rows[3].Name, "+3 subtasks · 3 running");
-        Expect(rows[3].Kind, StatusRowKind.MoreSubtasks);
-        Expect(rows[3].Depth, 1);
+        Expect(string.Join(",", rows.Skip(1).Select(r => r.Id)), "n0,n1,n2,n4,claude:a/more");
+        Expect(rows[5].Name, "+3 subtasks · 3 running");
+        Expect(rows[5].Kind, StatusRowKind.MoreSubtasks);
+        Expect(rows[5].Depth, 1);
     }
 
     private static void FoldKeepsEarliest()
     {
-        var session = Session("a", ActivityState.Working) with { Children = Five(TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Running) };
-        var rows = Rows(session);
-        Expect(string.Join(",", rows.Skip(1).Select(r => r.Id)), "n0,n1,claude:a/more");
-        Expect(rows[3].Name, "+2 subtasks · 2 running");
-        var three = Rows(Session("b", ActivityState.Working) with { Children = Five(TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Done) });
-        Expect(three.Count, 4);
+        // 5 条子任务全部展开，不折叠。
+        var five = Rows(Session("b", ActivityState.Working) with
+        {
+            Children = ManyNodes(TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Done),
+        });
+        Expect(five.Count, 6);
+        Expect(five.Count(r => r.Kind == StatusRowKind.MoreSubtasks), 0);
+
+        // 超过 5 条（6 条）时露最早的 4 条 + 折叠行。
+        var six = Rows(Session("a", ActivityState.Working) with
+        {
+            Children = ManyNodes(TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Running),
+        });
+        Expect(string.Join(",", six.Skip(1).Select(r => r.Id)), "n0,n1,n2,n3,claude:a/more");
+        Expect(six[5].Name, "+2 subtasks · 2 running");
     }
 
     private static void UrgentAlwaysShows()
     {
         var session = Session("a", ActivityState.Working) with
         {
-            Children = Five(TaskNodeState.Error, TaskNodeState.Error, TaskNodeState.WaitingOnYou, TaskNodeState.Running, TaskNodeState.Running),
+            Children = ManyNodes(
+                TaskNodeState.Error, TaskNodeState.Error, TaskNodeState.WaitingOnYou,
+                TaskNodeState.Error, TaskNodeState.WaitingOnYou, TaskNodeState.Running, TaskNodeState.Running),
         };
         var rows = Rows(session);
-        Expect(string.Join(",", rows.Skip(1).Select(r => r.Id)), "n0,n1,n2,claude:a/more");
-        Expect(rows[4].Name, "+2 subtasks · 2 running");
+        Expect(string.Join(",", rows.Skip(1).Select(r => r.Id)), "n0,n1,n2,n3,n4,claude:a/more");
+        Expect(rows[6].Name, "+2 subtasks · 2 running");
     }
 
     private static void FoldNeverForOne()
     {
-        // 三条要紧的加一条在跑：藏一条换一行折叠行不划算，四条都露。
-        var four = Rows(Session("a", ActivityState.Working) with
+        // 五条要紧的加一条在跑：藏一条换一行折叠行不划算，六条都露。
+        var six = Rows(Session("a", ActivityState.Working) with
         {
-            Children = Five(TaskNodeState.Error, TaskNodeState.Error, TaskNodeState.WaitingOnYou, TaskNodeState.Running),
+            Children = ManyNodes(
+                TaskNodeState.Error, TaskNodeState.Error, TaskNodeState.WaitingOnYou,
+                TaskNodeState.Error, TaskNodeState.WaitingOnYou, TaskNodeState.Running),
         });
-        Expect(four.Count(r => r.Kind == StatusRowKind.MoreSubtasks), 0);
-        Expect(four.Count, 5);
-        // 扫描时就省掉了一些，折叠行本来就在：藏下的那一条并进去。
+        Expect(six.Count(r => r.Kind == StatusRowKind.MoreSubtasks), 0);
+        Expect(six.Count, 7);
+        // 扫描时就省掉了一些，折叠行本来就在：省掉的并进折叠行。
         var omitted = Rows(Session("b", ActivityState.Working) with
         {
-            Children = Five(TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Running),
+            Children = ManyNodes(TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Running),
             ChildrenOmitted = 2,
         });
         Expect(omitted.Last().Name, "+2 subtasks");
         Expect(omitted.Count(r => r.Kind == StatusRowKind.Task && !r.IsMain), 3);
+
+        // 5 条要紧 + 1 条在跑，且扫描已省掉 2 条（折叠行本来就在）：藏下那 1 条在跑并进折叠行。
+        var omittedMerged = Rows(Session("c", ActivityState.Working) with
+        {
+            Children = ManyNodes(
+                TaskNodeState.Error, TaskNodeState.Error, TaskNodeState.WaitingOnYou,
+                TaskNodeState.Error, TaskNodeState.WaitingOnYou, TaskNodeState.Running),
+            ChildrenOmitted = 2,
+        });
+        Expect(omittedMerged.Count(r => r.Kind == StatusRowKind.Task && !r.IsMain), 5);
+        Expect(omittedMerged.Last().Kind, StatusRowKind.MoreSubtasks);
+        Expect(omittedMerged.Last().Name, "+3 subtasks · 1 running");
     }
 
     private static void DoneForAMinute()
@@ -249,22 +276,31 @@ public static class StatusTaskRowsTests
         Expect(rows.Count(r => r.IsMain), 1);
     }
 
-    private static void MoreConversations()
+    private static void AllConversationsExpanded()
     {
         var rows = Rows(
             Session("a", ActivityState.Working, minutesAgo: 1),
             Session("b", ActivityState.Working, minutesAgo: 2),
             Session("c", ActivityState.NeedsYou, minutesAgo: 3),
             Session("d", ActivityState.Working, minutesAgo: 4),
-            Session("e", ActivityState.Working, minutesAgo: 5));
-        Expect(rows.Count(r => r.IsMain), 3);
-        // 等你的排在前面，而且一定在露出的三个里。
-        Expect(rows[0].Id, "claude:c");
-        Expect(rows.Last().Kind, StatusRowKind.MoreConversations);
-        Expect(rows.Last().Name, "+2 more conversations");
+            Session("e", ActivityState.Working, minutesAgo: 5),
+            Session("f", ActivityState.NeedsYou, minutesAgo: 6) with { TurnFailed = true });
+        Expect(rows.Count(r => r.IsMain), 6);
+        Expect(rows.Count(r => r.Kind == StatusRowKind.MoreConversations), 0);
+        // 按紧急度（出错 > 等你 > 在跑）+ Id 稳定排序。
+        Expect(string.Join(",", rows.Select(r => r.Id)), "claude:f,claude:c,claude:a,claude:b,claude:d,claude:e");
+        // Tally 仍兼容显式构造的 MoreConversations 枚举项。
+        var compat = StatusTaskRows.Tally(new[]
+        {
+            new StatusTaskRow("more", StatusRowKind.MoreConversations, 0, "+2 more conversations", StatusTaskState.Running, "")
+            {
+                Hidden = new StatusTally(1, 0, 2),
+            },
+        });
+        Expect(compat, new StatusTally(1, 0, 2));
     }
 
-    private static void LineBudget()
+    private static void SubtreesNotSquashedByOldLineBudget()
     {
         ScannedSession Busy(string id) => Session(id, ActivityState.Working) with
         {
@@ -275,13 +311,15 @@ public static class StatusTaskRowsTests
                 Node(id + "3", TaskNodeState.Running, 10),
             },
         };
-        var classic = StatusTaskRows.Build(new[] { Busy("a"), Busy("b") }, new Dictionary<string, PhaseReading>(), Now, pixel: false);
-        var pixel = StatusTaskRows.Build(new[] { Busy("a"), Busy("b") }, new Dictionary<string, PhaseReading>(), Now, pixel: true);
-        int Lines(IEnumerable<StatusTaskRow> rows) => rows.Sum(r => r.IsMain ? 2 : 1);
-        Expect(Lines(classic) <= StatusTaskRows.ClassicMaxLines, "classic budget: " + Lines(classic));
-        Expect(Lines(pixel) <= StatusTaskRows.PixelMaxLines, "pixel budget: " + Lines(pixel));
-        // 出错的子任务压不掉。
-        Expect(pixel.Count(r => r.State == StatusTaskState.Error), 2);
+        var sessions = new[] { Busy("a"), Busy("b"), Busy("c"), Busy("d") };
+        var classic = StatusTaskRows.Build(sessions, new Dictionary<string, PhaseReading>(), Now, pixel: false);
+        var pixel = StatusTaskRows.Build(sessions, new Dictionary<string, PhaseReading>(), Now, pixel: true);
+        // 每条对话 1 主行 + 4 子行（含 1 个二级子任务）= 5 行，4 条共 20 行，均不再被旧行数预算压扁。
+        Expect(classic.Count, 20);
+        Expect(pixel.Count, 20);
+        Expect(classic.Count(r => r.Kind == StatusRowKind.MoreSubtasks), 0);
+        Expect(pixel.Count(r => r.Kind == StatusRowKind.MoreSubtasks), 0);
+        Expect(pixel.Count(r => r.State == StatusTaskState.Error), 4);
     }
 
     private static void Names()
@@ -326,8 +364,8 @@ public static class StatusTaskRowsTests
             Session("c", ActivityState.Working, minutesAgo: 3),
             Session("d", ActivityState.NeedsYou, minutesAgo: 4));
         Expect(rows[0].Id, "claude:d");
-        Expect(rows.Count(r => r.IsMain), 3);
-        Expect(rows.Any(r => r.Id == "claude:c"), false);
+        Expect(rows.Count(r => r.IsMain), 4);
+        Expect(rows.Any(r => r.Id == "claude:c"), true);
     }
 
     private static void UrgentSubtreeShown()
@@ -338,22 +376,23 @@ public static class StatusTaskRowsTests
             Session("c", ActivityState.Working, minutesAgo: 3),
             Session("d", ActivityState.Working, minutesAgo: 4) with { Children = new[] { Node("ask", TaskNodeState.WaitingOnYou, 10) } },
             Session("e", ActivityState.Working, minutesAgo: 5) with { Children = new[] { Node("bad", TaskNodeState.Error, 10) } });
+        Expect(rows[0].Id, "claude:e");
         Expect(rows.Any(r => r.Id == "ask"), true);
         Expect(rows.Any(r => r.Id == "bad"), true);
-        var more = rows.Last();
-        Expect(more.Kind, StatusRowKind.MoreConversations);
-        Expect(more.Hidden, new StatusTally(0, 0, 2));
+        Expect(rows.Count(r => r.Kind == StatusRowKind.MoreConversations), 0);
         Expect(StatusTaskRows.Summary(rows), "1 need you · 1 failed · 5 running");
     }
 
     private static void GrandchildErrorLiftsParent()
     {
-        var kids = Five(TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Running);
-        kids[4] = kids[4] with { Children = new[] { Node("deep", TaskNodeState.Error, 5) with { Level = 2 } } };
+        var kids = ManyNodes(
+            TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Running,
+            TaskNodeState.Running, TaskNodeState.Running, TaskNodeState.Running);
+        kids[5] = kids[5] with { Children = new[] { Node("deep", TaskNodeState.Error, 5) with { Level = 2 } } };
         var rows = Rows(Session("a", ActivityState.Working) with { Children = kids });
-        Expect(string.Join(",", rows.Skip(1).Select(r => r.Id)), "n0,n4,deep,claude:a/more");
+        Expect(string.Join(",", rows.Skip(1).Select(r => r.Id)), "n0,n1,n2,n5,deep,claude:a/more");
         Expect(rows.Single(r => r.Id == "deep").Depth, 2);
-        Expect(rows.Last().Name, "+3 subtasks · 3 running");
+        Expect(rows.Last().Name, "+2 subtasks · 2 running");
     }
 
     private static void DepthCappedInRows()

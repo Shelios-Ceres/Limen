@@ -12,6 +12,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\AgentIsland.Core\AgentIsland.Core.csproj" />
     <Compile Include="..\..\src\AgentIsland.WinUI\Drawer\HoverCardContentKey.cs" Link="Presentation\HoverCardContentKey.cs" />
+    <Compile Include="..\..\src\AgentIsland.WinUI\Drawer\HoverCardLayout.cs" Link="Presentation\HoverCardLayout.cs" />
     <Compile Include="..\..\src\AgentIsland.WinUI\Drawer\ICharacterEngine.cs" Link="Presentation\ICharacterEngine.cs" />
     <Compile Include="..\..\src\AgentIsland.WinUI\Drawer\V8CharacterEngine.cs" Link="Presentation\V8CharacterEngine.cs" />
     <Compile Include="..\..\src\AgentIsland.WinUI\Diagnostics.cs" Link="Presentation\Diagnostics.cs" />

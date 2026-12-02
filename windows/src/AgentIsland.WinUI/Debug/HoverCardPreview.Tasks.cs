@@ -49,6 +49,7 @@ internal sealed partial class HoverCardPreview
             await Shot(File("1.3b-all-agents-many-conversations"),
                 new[] { (ManyConversations(), Swatches[0]), (AllCodex(), Swatches[1]), (IdleKimi(), Swatches[2]) }, 1, panel);
             await Shot(File("1.4-error"), new[] { (Failing(), Swatches[0]) }, 0, null);
+            await Shot(File("1.6-single-scrollable"), new[] { (ScrollableMany(), Swatches[0]) }, 0, null);
             DebugTrace.Write("task shots saved in " + directory);
         }
         catch (Exception error)
@@ -166,6 +167,8 @@ internal sealed partial class HoverCardPreview
                 Sub("s3", "Check the L10n tables", TaskNodeState.WaitingOnYou, 70, AgentPhase.Approving),
                 Sub("s4", "Run the test suite", TaskNodeState.Running, 60, AgentPhase.Running),
                 Sub("s5", "Verify the release script", TaskNodeState.Running, 50, AgentPhase.Running),
+                Sub("s6", "Check high-DPI snapping", TaskNodeState.Running, 40, AgentPhase.Reading),
+                Sub("s7", "Inspect scroll hit-testing", TaskNodeState.Running, 30, AgentPhase.Searching),
             },
         };
         return Card(DisplayProvider.Claude, "Claude", "MAX",
@@ -194,7 +197,7 @@ internal sealed partial class HoverCardPreview
         Rows(_pixel, new[] { (Conversation("k1", "整理第 8 批的笔记", ActivityState.Working, TriggerTool.Kimi), AgentPhase.Searching, (string?)null) }),
         null, 96_000, 1_800_000);
 
-    /// 超过 3 个对话的全员卡：Claude 五个对话（一个在等你、一个的子任务出错，都要露出来），其余收进“+N 个对话”。
+    /// 超过 3 个对话的全员卡：Claude 五个对话全部展开显示，按紧急度排序，超限时靠分栏或 78% 滚动承载。
     private StatusCard ManyConversations() => Card(DisplayProvider.Claude, "Claude", "MAX",
         Rows(_pixel, new[]
         {
@@ -208,6 +211,22 @@ internal sealed partial class HoverCardPreview
             }, AgentPhase.WaitingOnAgents, null),
             (Conversation("m5", "写第 7 批的回报", ActivityState.NeedsYou) with { Modified = ShotNow.AddMinutes(-6) }, AgentPhase.Finished, null),
         }), ClaudeQuota(), 1_200_000, 38_400_000);
+
+    /// 多对话 + 子任务超长单角色卡：触发工作区 78% 限高并开启内部垂直滚动。
+    private StatusCard ScrollableMany() => Card(DisplayProvider.Claude, "Claude", "MAX",
+        Rows(_pixel, Enumerable.Range(1, 8).Select(i =>
+        {
+            var session = Conversation($"long-{i}", $"并行任务 #{i} · HoverCard 自动伸缩与滚动验证", ActivityState.Working) with
+            {
+                Modified = ShotNow.AddMinutes(-i),
+                Children = new[]
+                {
+                    Sub($"long-{i}-a", $"子任务 {i}.1 测量内容自然高度", TaskNodeState.Running, 90, AgentPhase.Reading),
+                    Sub($"long-{i}-b", $"子任务 {i}.2 验证滚轮与透明区穿透", TaskNodeState.Running, 60, AgentPhase.Writing),
+                },
+            };
+            return (session, AgentPhase.WaitingOnAgents, (string?)null);
+        })), ClaudeQuota(), 1_200_000, 38_400_000);
 
     private StatusCard IdleKimi() => Card(DisplayProvider.Kimi, "Kimi", null, Array.Empty<StatusTaskRow>(), null, 0, 0);
 
