@@ -29,6 +29,7 @@ public static partial class StateGroups
         ["grok/cat"] = new(Think: new("thinking", "streaming"), Do: new("working", "running"), Team: new("spawning", "orbit"), Busy: null),
         ["grok/astronaut"] = new(Think: new("thinking", "streaming"), Do: new("working", "running"), Team: new("spawning", "orbit"), Busy: null),
         ["grok/martian"] = new(Think: new("thinking", "streaming"), Do: new("working", "running"), Team: new("spawning", "orbit"), Busy: null),
+        ["grok/starfox"] = new(Think: new("thinking", "streaming"), Do: new("working", "running"), Team: new("spawning", "orbit"), Busy: null),
         ["kimi/blob"] = new(Think: null, Do: null, Team: new("spawning", "orbit"), Busy: new("writing", "thinking")),
         ["kimi/rabbit"] = new(Think: null, Do: null, Team: new("spawning", "orbit"), Busy: new("working", "thinking")),
         ["kimi/terminal"] = new(Think: null, Do: null, Team: new("spawning", "orbit"), Busy: new("working", "thinking")),

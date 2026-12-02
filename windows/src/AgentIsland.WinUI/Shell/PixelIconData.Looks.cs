@@ -245,6 +245,19 @@ internal static partial class PixelIcons
             ".oooooooo.",
             "...o..o...",
         }, new[] { ('g', 0xF5BE2Eu), ('o', 0x0B0B0Cu), ('f', 0xF4F4F1u), ('k', 0x0B0B0Cu) }),
+        [(DisplayProvider.Grok, "starfox")] = (new[]
+        {
+            ".H......H.",
+            ".BB....BB.",
+            ".BGB..BBB.",
+            ".BBBBBBBB.",
+            ".BKBBBBKB.",
+            ".BKBBBBKB.",
+            ".BBBBBBBBW",
+            "..DDDDDDW.",
+            "..B.B.B.B.",
+            "..........",
+        }, new[] { ('B', 0x5A6278u), ('H', 0x7B849Eu), ('D', 0x3B4152u), ('W', 0xDCE2F0u), ('K', 0x151822u), ('G', 0x4AE3D2u) }),
         [(DisplayProvider.Kimi, "rabbit")] = (new[]
         {
             ".oo....oo.",

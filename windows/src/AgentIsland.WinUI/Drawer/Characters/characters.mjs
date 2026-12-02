@@ -5055,6 +5055,263 @@ function lookBot(kind, id, name, swatch, body, pal, { poses, props, fidgets = ['
   });
 })();
 
+// MARK: - Grok · Starfox
+//
+// A moon-slate pixel fox: tall pointed ears with frost-silver tips and a
+// cyan star stud on the left ear, frost-silver chest ruff, four short
+// socked legs and a fluffy frost-silver-tipped tail on the right. No dark
+// outer border — shaped by top highlight, belly shade and the drawer's
+// white sticker rim. It twitches its ears, fluffs its tail with a cyan
+// star spark, peeks around, tucks into a loaf to rest/sleep, wears a gold
+// padlock collar when locked, and goes still grey-slate offline.
+(() => {
+  const BODY = '#5A6278', HI = '#7B849E', SHADE = '#3B4152', SILVER = '#DCE2F0', EYE = '#151822';
+  const CYAN = '#4AE3D2', CYAN_HI = '#A8FFF4';
+  const DIM_BODY = '#888D9B', DIM_HI = '#A3A8B5', DIM_SHADE = '#666B78', DIM_SILVER = '#C6CAD4', DIM_EYE = '#3D414E';
+  const COLLAR = '#D9534F', GOLD = '#C9A23A', GOLD_HI = '#F5BE2E', STAR = '#FFD36B';
+  const GREEN = '#3A9F5B', GREEN_HI = '#5BBF7A', ZZZ = '#7FB4FF';
+  const LEG_COLS = [1, 3, 7, 9];
+  const LEG_MAP = {
+    stand: [2, 2, 2, 2],
+    walk1: [1, 2, 1, 2],
+    walk2: [2, 1, 2, 1],
+    jump: [1, 1, 1, 1],
+    tuck: [0, 0, 0, 0],
+    sit: [0, 0, 0, 0],
+  };
+  const MINI = ['s..s', '####', '#ee#', '####'];
+  const pal = {
+    main: CYAN, body: BODY, dark: EYE, light: SILVER, accent: GOLD_HI, paper: '#FFFDF7',
+    mini: (g, x, y) => g.glyph(MINI, x, y, BODY, { s: SILVER, e: EYE }),
+  };
+
+  function body(cv, p, c) {
+    const dim = p.dim > 0.5;
+    const bodyC = dim ? DIM_BODY : BODY;
+    const hiC = dim ? DIM_HI : HI;
+    const shC = dim ? DIM_SHADE : SHADE;
+    const silverC = dim ? DIM_SILVER : SILVER;
+    const eyeC = dim ? DIM_EYE : EYE;
+    const squish = p.squish > 0.5 ? rnd(p.squish) : (p.sq > 0.5 ? 1 : 0);
+    const earDrop = p.earDrop > 0.5;
+    const lDrop = !earDrop && p.earL > 0.5 ? 1 : 0;
+    const rDrop = !earDrop && p.earR > 0.5 ? 1 : 0;
+    const earGlow = p.earGlow > 0.5;
+    const collar = p.collar > 0.5;
+    const x0 = 4 + rnd(p.dx);
+    const W = 11;
+    const H = squish === 2 ? 5 : (squish === 1 ? 6 : 7);
+    const y0 = (squish === 2 ? 12 : (squish === 1 ? 10 : 9)) + rnd(p.dy) - rnd(p.lift ?? 0);
+
+    // Tall fox ears (left ear with cyan star stud, right ear with frost-silver inner).
+    if (!earDrop && !lDrop) cv.put(x0 + 1, y0 - 3, silverC);
+    cv.rect(x0 + 1, y0 - 2 + lDrop, 2, 1, hiC);
+    cv.rect(x0 + 1, y0 - 1, 3, 1, bodyC);
+    cv.put(x0 + 2, y0 - 1, dim ? silverC : (earGlow ? CYAN_HI : CYAN));
+
+    if (!earDrop && !rDrop) cv.put(x0 + W - 2, y0 - 3, silverC);
+    cv.rect(x0 + W - 3, y0 - 2 + rDrop, 2, 1, hiC);
+    cv.rect(x0 + W - 4, y0 - 1, 3, 1, bodyC);
+    cv.put(x0 + W - 3, y0 - 1, silverC);
+
+    // Block body with top highlight, belly shade and frost-silver chest ruff.
+    cv.rect(x0, y0, W, H, bodyC);
+    cv.rect(x0 + 4, y0, 3, 1, hiC);
+    cv.rect(x0, y0 + H - 1, W, 1, shC);
+    cv.rect(x0 + 4, y0 + H - 2, 3, 1, silverC);
+
+    // Four short legs with frost-silver socks (locked to tuck in loaf pose).
+    const legs = squish === 2 ? LEG_MAP.tuck : (LEG_MAP[p.legs] ?? LEG_MAP.stand);
+    for (let i = 0; i < 4; i++) {
+      const lh = legs[i], lx = x0 + LEG_COLS[i];
+      if (lh >= 1) cv.put(lx, y0 + H, bodyC);
+      if (lh >= 2) cv.put(lx, y0 + H + 1, silverC);
+    }
+
+    // Fluffy frost-silver-tipped fox tail (wrapped in loaf pose).
+    const tailMode = squish === 2 ? 'wrap' : p.tail;
+    if (tailMode === 'wrap') {
+      cv.rect(x0 + W, y0 + H - 2, 2, 2, bodyC);
+      cv.rect(x0 + W - 2, y0 + H, 3, 1, silverC);
+    } else if (tailMode === 'low') {
+      const ty = y0 + H - 2;
+      cv.put(x0 + W, ty, shC);
+      cv.put(x0 + W + 1, ty, bodyC);
+      cv.put(x0 + W + 1, ty + 1, bodyC);
+      cv.put(x0 + W + 2, ty + 1, silverC);
+    } else if (tailMode === 'up') {
+      const ty = y0 + H - 2;
+      cv.put(x0 + W, ty, shC);
+      cv.put(x0 + W + 1, ty, bodyC);
+      cv.put(x0 + W + 1, ty - 1, bodyC);
+      cv.put(x0 + W + 2, ty - 2, bodyC);
+      cv.put(x0 + W + 2, ty - 3, silverC);
+      cv.put(x0 + W + 3, ty - 4, silverC);
+      cv.put(x0 + W + 2, ty - 4, silverC);
+    } else {
+      const ty = y0 + H - 2;
+      const wag = tailMode === 'wag' ? 1 : 0;
+      cv.put(x0 + W, ty, shC);
+      cv.put(x0 + W + 1, ty, bodyC);
+      cv.put(x0 + W + 1, ty - 1, bodyC);
+      cv.put(x0 + W + 2, ty - 1, bodyC);
+      cv.put(x0 + W + 2, ty - 2, silverC);
+      cv.put(x0 + W + 3, ty - 2 - wag, silverC);
+      cv.put(x0 + W + 2, ty - 3 - wag, silverC);
+      if (p.tailSpark > 0.5 && wag) cv.put(x0 + W + 3, ty - 4, CYAN_HI);
+    }
+
+    // Locked collar with gold padlock tag.
+    if (collar) {
+      cv.rect(x0 + 1, y0 + H - 2, W - 2, 1, COLLAR);
+      cv.rect(x0 + 5, y0 + H - 2, 2, 2, GOLD_HI);
+      cv.put(x0 + 5, y0 + H - 3, GOLD);
+      cv.put(x0 + 6, y0 + H - 3, GOLD);
+    }
+
+    // Wide-set 1x2 slit eyes via shared pxEyes.
+    const eyes = [[x0 + 2, y0 + 2], [x0 + W - 3, y0 + 2]];
+    pxEyes(cv, eyes, c, p.eyes, eyeC);
+
+    return {
+      mid: x0 + 5,
+      top: y0 - (earDrop ? 2 : 3),
+      left: x0,
+      right: x0 + W,
+      ground: y0 + H + (squish === 2 ? 0 : 2),
+      midY: y0 + 3,
+      front: y0 + 4,
+      eyes,
+      hands: false,
+    };
+  }
+
+  lookBot('grok', 'starfox', 'Starfox', 0x5A6278, body, pal, {
+    fidgets: ['earTwitch', 'tailFluff', 'peek'],
+    rest: { tail: 'curl', squish: 0, earDrop: 0, earL: 0, earR: 0, earGlow: 0, tailSpark: 0, collar: 0 },
+    poses(s, t, T, b) {
+      const sway = Math.floor(T / 1.0) % 2 ? 'wag' : 'curl';
+      switch (s) {
+        case 'idle': return { ...b, dy: 0, tail: sway };
+        case 'working': {
+          const beat = Math.floor(t * 6) % 2;
+          return { ...b, dx: 0, dy: 0, legs: beat ? 'walk1' : 'walk2', tail: beat ? 'wag' : 'up', eyes: 'open', look: [0, 0], gazeW: 0.4, prop: 'sparks', propT: t };
+        }
+        case 'thinking': {
+          const bob = Math.floor(t * 2.2) % 2;
+          return { ...b, dy: bob ? -1 : 0, legs: bob ? 'jump' : 'stand', tail: bob ? 'wag' : 'curl', look: [Math.sign(Math.sin(t * 1.2)), -1], gazeW: 0.1, prop: 'dots', propT: t };
+        }
+        case 'streaming':
+        case 'compacting':
+          return { ...b, tail: 'wag' };
+        case 'spawning':
+        case 'orbit':
+        case 'sending':
+          return { ...b, tail: 'up' };
+        case 'approving':
+          return { ...b, dy: Math.floor(t * 2.5) % 4 === 0 ? -1 : 0, tail: 'up', prop: 'approve', propT: t };
+        case 'asking':
+          return { ...b, dy: 0, legs: 'stand', tail: Math.floor(t * 2.5) % 2 ? 'up' : 'wag', prop: 'ask', propT: t };
+        case 'finished': {
+          const jumpBeat = Math.floor(t * 5) % 4;
+          const air = jumpBeat === 1 || jumpBeat === 2;
+          return { ...b, dy: air ? -2 : 0, legs: air ? 'jump' : 'stand', tail: 'up', happy: t < 1.4 ? 1 : 0, prop: 'star', propT: t };
+        }
+        case 'listening': return { ...b, dy: 0, tail: 'wag' };
+        case 'failed': return { ...b, dy: 0, squish: 1, earDrop: 1, dim: 1, tail: 'low', cross: 1 };
+        case 'broken': return { ...b, dy: 0, squish: 1, earDrop: 1, dim: 1, tail: 'low', cross: 1, legs: 'stand', look: [0, 0] };
+        case 'resting': return { ...b, dy: 0, squish: 2, legs: 'tuck', tail: 'wrap', sleep: 0, eyes: 'closed', blink: 0, stir: 1, gazeW: 0.6, prop: 'zzz', propT: T };
+        case 'sleeping': return { ...b, dy: 0, squish: 2, legs: 'tuck', tail: 'wrap', eyes: 'content', blink: 0, stir: 1, gazeW: 0.6 };
+        case 'offline': return { ...b, dy: 0, dim: 1, tail: 'low', prop: 'offline', propT: t };
+        case 'locked': return { ...b, dy: 0, collar: 1, tail: 'curl', prop: '', look: [0, 1] };
+        // Fidgets: alternating ear twitch with glowing cyan stud, tail fluff with star spark, and curious peek.
+        case 'earTwitch': {
+          const k = Math.floor(t * 6) % 4;
+          return { ...b, dy: 0, tail: sway, earL: k === 1 ? 1 : 0, earR: k === 3 ? 1 : 0, earGlow: 1, gazeW: 0 };
+        }
+        case 'tailFluff': {
+          const wag = Math.floor(t * 7) % 2;
+          return { ...b, dy: 0, tail: wag ? 'wag' : 'up', tailSpark: wag ? 1 : 0, happy: wag ? 1 : 0, gazeW: 0 };
+        }
+        case 'peek':
+          return { ...b, dy: 0, tail: t < 1.2 ? 'wag' : 'curl', look: t < 1.1 ? [-1, -0.2] : t < 2.3 ? [1, -0.2] : [0, 0], eyes: 'wide', gazeW: 0 };
+        default: return { ...b, tail: sway };
+      }
+    },
+    props(cv, back, q, a) {
+      const t = q.propT;
+      if (q.prop === 'dots') {
+        const active = Math.floor(t * 3) % 3;
+        const pY = 3;
+        [a.mid - 2, a.mid, a.mid + 2].forEach((x, i) => {
+          const y = pY + (i === active ? 0 : 1);
+          if (safe(x, y) && !cv.has(x, y)) cv.put(x, y, i === active ? CYAN_HI : CYAN);
+          if (i === active && safe(x, y + 1) && !cv.has(x, y + 1)) cv.put(x, y + 1, CYAN);
+        });
+        return true;
+      }
+      if (q.prop === 'sparks') {
+        const s = Math.floor(t * 6) % 4;
+        for (const [x, y, col] of [
+          [a.mid - 2, 3 + (s % 2), CYAN_HI],
+          [a.mid, 2 + ((s + 1) % 2), GOLD_HI],
+          [a.mid + 2, 3 + ((s + 2) % 2), CYAN],
+        ]) if (safe(x, y) && !cv.has(x, y)) cv.put(x, y, col);
+        return true;
+      }
+      if (q.prop === 'approve') {
+        const bx = a.mid - 1, by = 2;
+        for (const [dx, dy, col] of [
+          [0, 2, GREEN], [1, 3, GREEN], [2, 2, GREEN_HI], [3, 1, GREEN_HI], [4, 0, GREEN_HI],
+        ]) {
+          const px = bx + dx, py = by + dy;
+          if (safe(px, py) && !cv.has(px, py)) cv.put(px, py, col);
+        }
+        return true;
+      }
+      if (q.prop === 'star') {
+        const lift = Math.floor(t * 5) % 2;
+        const sx = a.mid - 1, sy = a.top <= 4 ? 2 : 2 + lift;
+        for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [2, 1], [1, 2]]) {
+          const px = sx + dx, py = sy + dy;
+          if (safe(px, py) && !cv.has(px, py)) cv.put(px, py, STAR);
+        }
+        return true;
+      }
+      if (q.prop === 'zzz') {
+        const step = Math.floor(t * 1.6) % 3;
+        const zx = 13 + (step === 2 ? 1 : 0);
+        const zy = 6 - step;
+        for (const [dx, dy] of [[0, 0], [1, 0], [2, 0], [1, 1], [0, 2], [1, 2], [2, 2]]) {
+          const px = zx + dx, py = zy + dy;
+          if (safe(px, py) && !cv.has(px, py)) cv.put(px, py, ZZZ);
+        }
+        return true;
+      }
+      if (q.prop === 'ask') {
+        const bx = a.mid - 1, by = 3;
+        for (const [dx, dy, col] of [
+          [0, 0, GOLD_HI], [1, 0, GOLD_HI], [2, 0, GOLD_HI],
+          [2, 1, GOLD_HI], [1, 2, GOLD], [1, 4, GOLD_HI],
+        ]) {
+          const px = bx + dx, py = by + dy;
+          if (safe(px, py) && !cv.has(px, py)) cv.put(px, py, col);
+        }
+        return true;
+      }
+      if (q.prop === 'offline') {
+        const bx = a.mid - 1, by = 4;
+        for (const [dx, dy] of [[0, 2], [1, 1], [2, 0], [3, -1]]) {
+          const px = bx + dx, py = by + dy;
+          if (safe(px, py) && !cv.has(px, py)) cv.put(px, py, COLLAR);
+        }
+        return true;
+      }
+      return false;
+    },
+  });
+})();
+
 // MARK: - Looks
 //
 // Every look each agent can wear, its default first. Cursor shares Grok's

@@ -481,6 +481,7 @@ public static class L10n
         ["Black cat"] = "黑猫",
         ["Astronaut"] = "宇航员",
         ["Martian"] = "火星人",
+        ["Starfox"] = "星环小狐",
         ["Blob and terminal"] = "小团子",
         ["Terminal pal"] = "终端小屏",
         ["Moonlet"] = "小月牙",

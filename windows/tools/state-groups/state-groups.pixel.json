@@ -372,6 +372,23 @@
         "secondIfNoTool": "orbit"
       }
     },
+    "grok/starfox": {
+      "think": {
+        "main": "thinking",
+        "second": "tool",
+        "secondIfNoTool": "streaming"
+      },
+      "do": {
+        "main": "working",
+        "second": "tool",
+        "secondIfNoTool": "running"
+      },
+      "team": {
+        "main": "spawning",
+        "second": "tool",
+        "secondIfNoTool": "orbit"
+      }
+    },
     "kimi/blob": {
       "busy": {
         "main": "writing",
