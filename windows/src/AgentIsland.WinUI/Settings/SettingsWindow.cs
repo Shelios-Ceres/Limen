@@ -129,6 +129,7 @@ internal sealed partial class SettingsWindow : Window
 
         Watch(UsageStore.Shared);
         Watch(KimiUsageStore.Shared);
+        Watch(AntigravityUsageStore.Shared);
         Watch(CostStore.Shared);
         Watch(ProviderVisibilityStore.Shared);
         Watch(QuotaDisplayModeStore.Shared);

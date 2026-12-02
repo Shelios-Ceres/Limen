@@ -181,8 +181,9 @@ public static class StatusCards
             DisplayProvider.Codex when usage.SecondaryMissing => new[] { Meter(usage.FiveHour, "Week") },
             DisplayProvider.Codex => new[] { Meter(usage.FiveHour, "5h"), Meter(usage.Weekly, "Week") },
             DisplayProvider.Kimi => KimiMeters(Meter),
+            DisplayProvider.Antigravity => AntigravityMeters(Meter),
             // 没有官方额度：卡片只显示阶段和本地 token。
-            DisplayProvider.Antigravity or DisplayProvider.Grok or DisplayProvider.Cursor or DisplayProvider.DeepSeek => Array.Empty<StatusMeter>(),
+            DisplayProvider.Grok or DisplayProvider.Cursor or DisplayProvider.DeepSeek => Array.Empty<StatusMeter>(),
             _ => new[] { Meter(usage.FiveHour, "Week") },
         };
     }
@@ -239,6 +240,33 @@ public static class StatusCards
         Add(snapshot.FiveHour, "5h", 5 * 3600);
         Add(snapshot.Weekly, "Week", 7 * 86400);
         Add(snapshot.Month, "Month", null);
+        return meters;
+    }
+
+    /// Antigravity 4 桶额度：主展示 Gemini 5h 与周窗口（供 HoverCard 紧凑额度识别），
+    /// 随后在 Settings / Usage 页展示 3P 池（Claude / GPT）5h 与周窗口。
+    private static IReadOnlyList<StatusMeter> AntigravityMeters(Func<WindowUsage, string, StatusMeter> meter)
+    {
+        var store = AntigravityUsageStore.Shared;
+        if (store.Snapshot is not { } snapshot)
+        {
+            return store.ErrorCaption is null
+                ? Array.Empty<StatusMeter>()
+                : new[] { meter(new WindowUsage(0, null, store.ErrorCaption), "5h") };
+        }
+        var meters = new List<StatusMeter>();
+        void Add(AntigravityQuotaBucket? bucket, string label, double period)
+        {
+            if (bucket is { } b) meters.Add(meter(new WindowUsage(b.UsedPercent, b.ResetAt, store.ErrorCaption, period)
+            {
+                Kept = store.ErrorCaption is not null,
+                Observed = true,
+            }, label));
+        }
+        Add(snapshot.GeminiFiveHour, "5h", 5 * 3600);
+        Add(snapshot.GeminiWeekly, "Week", 7 * 86400);
+        Add(snapshot.ThirdPartyFiveHour, "Claude / GPT 5h", 5 * 3600);
+        Add(snapshot.ThirdPartyWeekly, "Claude / GPT Week", 7 * 86400);
         return meters;
     }
 
@@ -324,6 +352,7 @@ public static class StatusCards
         DisplayProvider.Claude => UsageStore.Shared.ClaudeUpdatedAt,
         DisplayProvider.Codex => UsageStore.Shared.CodexUpdatedAt,
         DisplayProvider.Kimi => KimiUsageStore.Shared is { Snapshot: not null } kimi ? kimi.LastUpdated : null,
+        DisplayProvider.Antigravity => AntigravityUsageStore.Shared is { Snapshot: not null } agy ? agy.LastUpdated : null,
         _ => null,
     };
 

@@ -31,6 +31,90 @@ internal static class WindowsJobProcess
         return stdout.Result.Trim();
     }
 
+    internal sealed record CaptureOutput(string Stdout, string Stderr, int ExitCode, bool TimedOut, bool Cancelled);
+
+    /// 在 KILL_ON_JOB_CLOSE Job Object 内运行子进程并捕获有界 stdout/stderr 与退出码。
+    /// singleProcess=false 时不设 ActiveProcessLimit=1，允许子进程自带的 conhost 等辅助进程运行，
+    /// 退出、超时或取消时关闭 Job 句柄连同全部子进程一并终止。启动失败返回 null。
+    internal static CaptureOutput? RunCapture(ProcessStartInfo start, TimeSpan timeout, bool singleProcess = false,
+        Func<Func<bool>, bool>? permitLaunch = null, CancellationToken ct = default, int maxBytes = 256 * 1024)
+    {
+        var job = CreateJob(singleProcess);
+        if (job == 0) return null;
+        Child? child = null;
+        try
+        {
+            child = Child.Start(job, start, permitLaunch);
+            if (child is null) return null;
+            child.Input.Dispose();
+            var encoding = start.StandardOutputEncoding ?? new UTF8Encoding(false);
+            var errorEncoding = start.StandardErrorEncoding ?? encoding;
+            var stdoutTask = ReadBoundedAsync(child.Output, encoding, maxBytes);
+            var stderrTask = ReadBoundedAsync(child.Error, errorEncoding, maxBytes);
+
+            var exited = WaitForExit(child.Process, timeout, ct);
+            if (!exited)
+            {
+                var cancelled = ct.IsCancellationRequested;
+                // 先关 Job 杀整棵进程树，让管道写端闭合。
+                CloseHandle(job);
+                job = 0;
+                Task.WaitAll([stdoutTask, stderrTask], TimeSpan.FromSeconds(1));
+                return new CaptureOutput(
+                    stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : "",
+                    stderrTask.IsCompletedSuccessfully ? stderrTask.Result : "",
+                    -1,
+                    TimedOut: !cancelled,
+                    Cancelled: cancelled);
+            }
+
+            var code = GetExitCodeProcess(child.Process, out var rawCode) ? unchecked((int)rawCode) : -1;
+            // 进程已退出，给管道短暂排空时间；若仍有残留子进程占着管道，关 Job 清理。
+            if (!Task.WaitAll([stdoutTask, stderrTask], TimeSpan.FromSeconds(2)))
+            {
+                CloseHandle(job);
+                job = 0;
+                Task.WaitAll([stdoutTask, stderrTask], TimeSpan.FromSeconds(1));
+            }
+            return new CaptureOutput(
+                stdoutTask.IsCompletedSuccessfully ? stdoutTask.Result : "",
+                stderrTask.IsCompletedSuccessfully ? stderrTask.Result : "",
+                code,
+                TimedOut: false,
+                Cancelled: false);
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (job != 0) CloseHandle(job);
+            child?.Dispose();
+        }
+    }
+
+    private static async Task<string> ReadBoundedAsync(Stream stream, Encoding encoding, int maxBytes)
+    {
+        try
+        {
+            using var ms = new MemoryStream();
+            var buffer = new byte[4096];
+            int read;
+            while ((read = await stream.ReadAsync(buffer).ConfigureAwait(false)) > 0)
+            {
+                var remaining = maxBytes - (int)ms.Length;
+                if (remaining > 0) ms.Write(buffer, 0, Math.Min(read, remaining));
+                // 继续排空超出上限的字节，避免子进程写管道阻塞。
+            }
+            return encoding.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+        }
+        catch (Exception error) when (error is IOException or ObjectDisposedException)
+        {
+            return "";
+        }
+    }
+
     /// 一个起在 Job Object 里的子进程和它的三根管道。Start 在 CreateProcess 之后、
     /// ResumeThread 之前登记 OwnProcesses；Dispose 结束进程、注销登记、关句柄。
     private sealed class Child : IDisposable

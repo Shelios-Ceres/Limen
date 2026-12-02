@@ -101,6 +101,8 @@ public static class L10n
         ["5h"] = "5 小时",
         ["week"] = "周",
         ["Week"] = "周",
+        ["Claude / GPT 5h"] = "Claude / GPT 5 小时",
+        ["Claude / GPT Week"] = "Claude / GPT 周",
         ["Usage"] = "用量",
         ["Cost"] = "成本",
         ["Overview"] = "概览",

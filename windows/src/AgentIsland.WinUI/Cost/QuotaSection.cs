@@ -18,7 +18,8 @@ namespace AgentIsland.WinUI.Cost;
 /// 读的是同一份 AgentReports。
 internal sealed class QuotaSection : IDisposable
 {
-    private static readonly DisplayProvider[] WithQuota = { DisplayProvider.Claude, DisplayProvider.Codex, DisplayProvider.Kimi };
+    private static readonly DisplayProvider[] WithQuota =
+        { DisplayProvider.Claude, DisplayProvider.Codex, DisplayProvider.Kimi, DisplayProvider.Antigravity };
 
     private readonly StackPanel _view = new() { Spacing = 12 };
     private readonly Subscriptions _subscriptions = new();
@@ -50,6 +51,7 @@ internal sealed class QuotaSection : IDisposable
         Render();
         Watch(UsageStore.Shared);
         Watch(KimiUsageStore.Shared);
+        Watch(AntigravityUsageStore.Shared);
         Watch(QuotaDisplayModeStore.Shared);
         // 抽屉里的顺序和显示开关一变，ProviderVisibilityStore 也会通知。
         Watch(ProviderVisibilityStore.Shared);

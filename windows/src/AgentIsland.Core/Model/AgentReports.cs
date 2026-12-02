@@ -80,7 +80,7 @@ public static class AgentReports
     };
 
     /// Freshness first: when the numbers were last synced, or that only local
-    /// logs are read (Antigravity, Grok, Cursor and DeepSeek have no quota).
+    /// logs are read (Grok, Cursor and DeepSeek have no quota).
     private static string Status(DisplayProvider provider)
     {
         DateTimeOffset? synced = provider switch
@@ -88,9 +88,10 @@ public static class AgentReports
             DisplayProvider.Claude => UsageStore.Shared.ClaudeUpdatedAt,
             DisplayProvider.Codex => UsageStore.Shared.CodexUpdatedAt,
             DisplayProvider.Kimi => KimiUsageStore.Shared.LastUpdated,
+            DisplayProvider.Antigravity => AntigravityUsageStore.Shared.LastUpdated,
             _ => null,
         };
-        if (provider is DisplayProvider.DeepSeek or DisplayProvider.Antigravity or DisplayProvider.Grok or DisplayProvider.Cursor) return L10n.Tr("Local sessions only — no quota to sync");
+        if (provider is DisplayProvider.DeepSeek or DisplayProvider.Grok or DisplayProvider.Cursor) return L10n.Tr("Local sessions only — no quota to sync");
         return synced is { } stamp
             ? L10n.TrFormat("synced {0}", Formatting.RelativeAgo(DateTimeOffset.Now - stamp, L10n.IsChinese))
             : provider == DisplayProvider.Codex ? L10n.Tr("Updates after you next use Codex") : L10n.Tr("Waiting for the first sync");
@@ -108,6 +109,7 @@ public static class AgentReports
                 : WindowError(UsageStore.Shared.Claude),
             DisplayProvider.Codex => WindowError(UsageStore.Shared.Codex),
             DisplayProvider.Kimi => KimiUsageStore.Shared.ErrorCaption,
+            DisplayProvider.Antigravity => AntigravityUsageStore.Shared.ErrorCaption,
             _ => null,
         };
         // Some stores localize their caption when they set it; the pixel
@@ -184,6 +186,9 @@ public static class AgentReports
                 break;
             case DisplayProvider.Kimi:
                 KimiUsageStore.Shared.KickRefresh();
+                break;
+            case DisplayProvider.Antigravity:
+                AntigravityUsageStore.Shared.RefreshManual();
                 break;
         }
         Cost.CostStore.Shared.Refresh();

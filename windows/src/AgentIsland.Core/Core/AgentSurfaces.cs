@@ -369,6 +369,18 @@ public static class AgentSurfaces
 
     internal static readonly TimeSpan NoReadingGrace = TimeSpan.FromSeconds(60);
 
+    /// Antigravity（桌面应用或 agy CLI）是不是开着，供探测额度前的门控用，语义与 ClaudeMayBeOpen 完全对称。
+    public static bool AntigravityMayBeOpen() => AntigravityMayBeOpen(Shared, Clock.Elapsed);
+
+    internal static bool AntigravityMayBeOpen(Tracker tracker, TimeSpan sinceStart)
+    {
+        if (!tracker.Seen) return sinceStart >= NoReadingGrace;
+        var open = tracker.Current;
+        var unknown = tracker.Unknown;
+        return open.Contains(AgentSurface.AntigravityApp) || open.Contains(AgentSurface.AgyCli)
+            || unknown.Contains(AgentSurface.AntigravityApp) || unknown.Contains(AgentSurface.AgyCli);
+    }
+
     internal static bool ClaudeMayBeOpen(Tracker tracker, TimeSpan sinceStart)
     {
         if (!tracker.Seen) return sinceStart >= NoReadingGrace;

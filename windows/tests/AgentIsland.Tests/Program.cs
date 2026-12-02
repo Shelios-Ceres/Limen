@@ -154,8 +154,9 @@ public static class Program
         // (which a suite sets for itself when it needs one) start cleared.
         var world = Path.Combine(Path.GetTempPath(), "limen-test-root-" + Guid.NewGuid().ToString("N"));
         IslandPaths.RootOverride = world;
-        // 测试里的刷新也不能起开发者真实的 claude：探测默认找不到 claude，要用假的由测试自己给。
+        // 测试里的刷新也不能起开发者真实的 claude / agy：探测默认找不到，要用假的由测试自己给。
         ClaudeUsageProbe.Locate = static () => null;
+        AntigravityUsageProbe.Locate = static () => null;
         foreach (var variable in new[] { "CODEX_HOME", "GROK_HOME", "KIMI_CODE_HOME", "CLAUDE_CONFIG_DIR" })
         {
             Environment.SetEnvironmentVariable(variable, null);
@@ -195,6 +196,7 @@ public static class Program
                 ("UsageRetryTests", UsageRetryTests.RunAll, null),
                 ("UsageEventFloorTests", UsageEventFloorTests.RunAll, null),
                 ("ClaudeUsageProbeTests", ClaudeUsageProbeTests.RunAll, null),
+                ("AntigravityUsageTests", AntigravityUsageTests.RunAll, null),
                 ("CodexRolloutQuotaTests", CodexRolloutQuotaTests.RunAll, null),
                 ("CodexArchiveTests", CodexArchiveTests.RunAll, null),
                 ("CursorReplyClockTests", CursorReplyClockTests.RunAll, null),

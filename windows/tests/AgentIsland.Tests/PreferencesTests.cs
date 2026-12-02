@@ -30,6 +30,7 @@ public static class PreferencesTests
         Check(new UsageCacheSnapshot(), v => v is not null, "UsageCacheSnapshot");
         Check(new Dictionary<string, string> { ["a"] = "b" }, v => v is { Count: 1 } && v["a"] == "b", "Dictionary<string, string>");
         Check(new KimiCachedSnapshot { UpdatedAt = when }, v => v?.UpdatedAt == when, "KimiCachedSnapshot");
+        Check(new AntigravityCachedSnapshot { UpdatedAt = when }, v => v?.UpdatedAt == when, "AntigravityCachedSnapshot");
         Preferences.Remove("AgentIsland.test.roundtrip");
     }
 

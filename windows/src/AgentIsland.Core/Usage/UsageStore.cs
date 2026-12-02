@@ -199,8 +199,12 @@ public sealed class UsageStore : INotifyPropertyChanged
         if (ClaudeGateEnabled) _claudeCts?.Cancel();
     }
 
-    /// 第一次扫描进程表完成：启动时因为没有读数而没探测的，Claude 开着就补一次。
-    private void OnSurfacesFirstRead() => UiThread.Post(OnClaudeSurfacesRead);
+    /// 第一次扫描进程表完成：启动时因为没有读数而没探测的，Claude / Antigravity 开着就补一次。
+    private void OnSurfacesFirstRead() => UiThread.Post(() =>
+    {
+        OnClaudeSurfacesRead();
+        AntigravityUsageStore.Shared.KickRefresh();
+    });
 
     internal void OnClaudeSurfacesRead()
     {
@@ -425,6 +429,7 @@ public sealed class UsageStore : INotifyPropertyChanged
     {
         Model.ProviderVisibilityStore.Shared.RedetectGuests();
         KimiUsageStore.Shared.KickRefresh();
+        AntigravityUsageStore.Shared.KickRefresh();
     }
 
     /// True when both windows have errors and zero values — nothing useful
@@ -745,6 +750,10 @@ public sealed class UsageStore : INotifyPropertyChanged
 
     internal void CancelIfHidden()
     {
+        if (!Model.ProviderVisibilityStore.Shared.IsShown(Model.DisplayProvider.Antigravity))
+        {
+            AntigravityUsageStore.Shared.CancelPending();
+        }
         if (!Loading) return;
         var stillWanted = (_refreshFetchesClaude && ClaudeShown()) || (_refreshFetchesCodex && CodexShown());
         if (stillWanted) return;
@@ -783,6 +792,7 @@ public sealed class UsageStore : INotifyPropertyChanged
     {
         UiThread.Post(() =>
         {
+            AntigravityUsageStore.Shared.NotifyWakeOrNetworkRecovery(networkRecovered: false);
             // Not within two minutes of the last attempt, whatever woke us.
             if (WithinEventRefreshFloor()) { DeferEventRefresh(); return; }
             // The dead in-flight request would block Refresh's early-return
@@ -861,6 +871,7 @@ public sealed class UsageStore : INotifyPropertyChanged
         // whole app down. Reconnect recovery is best-effort by nature.
         try
         {
+            AntigravityUsageStore.Shared.NotifyWakeOrNetworkRecovery(networkRecovered: true);
             if (WithinEventRefreshFloor()) { DeferEventRefresh(); return; }
             // Cancel any in-flight refresh — it was started on the dead
             // path and will return an error. Wait for it to finalize so

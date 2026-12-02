@@ -231,4 +231,5 @@ public static class Preferences
 [JsonSerializable(typeof(Dictionary<string, string>))]
 [JsonSerializable(typeof(UsageCacheSnapshot))]
 [JsonSerializable(typeof(KimiCachedSnapshot))]
+[JsonSerializable(typeof(AntigravityCachedSnapshot))]
 internal sealed partial class PreferencesJson : JsonSerializerContext;
