@@ -113,23 +113,27 @@ public sealed class PixelSurface : Grid
         var shadowed = HardShadow is not null;
         var w = shadowed ? width - c : width;
         var h = shadowed ? height - c : height;
-        if (shadowed) _layers[0].Data = Outer(c, c, w, h, c);
-        Microsoft.UI.Xaml.Media.Geometry Inner() => Shape == PixelShape.Surface
-            ? Geometry(Stepped(c, c, w - 2 * c, h - 2 * c, 1, c))
-            : new RectangleGeometry { Rect = new Rect(c, c, w - 2 * c, h - 2 * c) };
+        PathFigure OuterFigure(double left, double top) => Shape == PixelShape.Surface
+            ? Stepped(left, top, w, h, 2, c)
+            : Notched(left, top, w, h, c);
+        PathFigure InnerFigure() => Shape == PixelShape.Surface
+            ? Stepped(c, c, w - 2 * c, h - 2 * c, 1, c)
+            : PixelPlate.RectFigure(c, c, w - 2 * c, h - 2 * c);
+        if (shadowed) _layers[0].Data = Geometry(OuterFigure(c, c));
         if (OutlineOnly)
         {
-            _layers[1].Data = new GeometryGroup { FillRule = FillRule.EvenOdd, Children = { Outer(0, 0, w, h, c), Inner() } };
+            var ring = new PathGeometry { FillRule = FillRule.EvenOdd };
+            ring.Figures.Add(OuterFigure(0, 0));
+            ring.Figures.Add(InnerFigure());
+            _layers[1].Data = ring;
             return;
         }
-        _layers[1].Data = Outer(0, 0, w, h, c);
-        _layers[2].Data = Inner();
+        _layers[1].Data = Geometry(OuterFigure(0, 0));
+        _layers[2].Data = Shape == PixelShape.Surface
+            ? Geometry(InnerFigure())
+            : new RectangleGeometry { Rect = new Rect(c, c, w - 2 * c, h - 2 * c) };
         if (Ledge is not null) _layers[3].Data = new RectangleGeometry { Rect = new Rect(c, h - 2 * c, w - 2 * c, c) };
     }
-
-    private PathGeometry Outer(double left, double top, double w, double h, double c) => Shape == PixelShape.Surface
-        ? Geometry(Stepped(left, top, w, h, 2, c))
-        : Geometry(Notched(left, top, w, h, c));
 
     /// PixelPlate's staircase corners, with the cell measured in this
     /// window's whole pixels.

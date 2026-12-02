@@ -93,7 +93,28 @@ internal sealed partial class SettingsWindow
             foreach (var part in ItemPlate(item)) part.Opacity = 1;
         }
         _waiting = null;
-        _slider.Visibility = Visibility.Collapsed;
+        if (_slider is not null) _slider.Visibility = Visibility.Collapsed;
+    }
+
+    private void StopMotions()
+    {
+        _switch?.Stop();
+        _switch = null;
+        _switched = null;
+        _regroup?.Stop();
+        _regroup = null;
+        _arrive?.Stop();
+        _arrive = null;
+        _lift?.Stop();
+        _lift = null;
+        _room?.Stop();
+        _room = null;
+        _drag = null;
+        _moving = null;
+        _dropped = false;
+        ReleaseItemPlate();
+        _following?.Invoke();
+        _following = null;
     }
 
     /// M8: the plate or pill glides from the old page's item to the new one

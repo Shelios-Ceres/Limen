@@ -197,7 +197,7 @@ internal static class Chrome
                 new Image
                 {
                     Source = pixel
-                        ? PixelIcons.Logo()
+                        ? PixelIcons.Logo(scale)
                         : new BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "agentisland_logo_small.png"))),
                     Width = pixel ? 20 : 16,
                     Height = pixel ? 20 : 16,

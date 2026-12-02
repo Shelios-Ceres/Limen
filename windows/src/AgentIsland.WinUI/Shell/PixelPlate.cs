@@ -123,6 +123,15 @@ internal sealed class PixelPlate : Canvas
         foreach (var point in points.Skip(1)) segment.Points.Add(point);
         return new PathFigure { StartPoint = points[0], IsClosed = true, IsFilled = true, Segments = { segment } };
     }
+
+    internal static PathFigure RectFigure(double left, double top, double width, double height) =>
+        Figure(new List<Point>
+        {
+            new(left, top),
+            new(left + width, top),
+            new(left + width, top + height),
+            new(left, top + height),
+        });
 }
 
 /// A quota bar in pixel blocks, the pixel theme's QuotaBar: the shown share

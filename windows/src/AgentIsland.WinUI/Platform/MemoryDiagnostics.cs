@@ -5,21 +5,25 @@ using AgentIsland.WinUI.Drawer;
 
 namespace AgentIsland.WinUI.Platform;
 
-/// 内存诊断（M1，2026-12-01）：每 5 分钟把进程内存、.NET GC 堆和每个 V8 引擎的堆写一行到
-/// 缓存目录的 memory-diag.log，用来判断长时间运行时上涨的是哪一块（11/30–12/1 实测私有字节每小时
-/// 约 +34 MB，增长的多是约 256 KB 的小块，疑似 V8 的堆页）。只有数字，不写任何路径、标题或对话内容。
-/// 文件超过 MaxLines 行就只留后一半。
+/// 内存诊断（M1，2026-12-01）：默认关闭；设置环境变量 `LIMEN_MEMDIAG=1` 后按需启用，
+/// 每 5 分钟把进程内存、.NET GC 堆和每个 V8 引擎的堆写一行到缓存目录的 memory-diag.log。
+/// 只有数字，不写任何路径、标题或对话内容。文件超过 MaxLines 行就只留后一半。
 internal static class MemoryDiagnostics
 {
+    internal const string EnableVariable = "LIMEN_MEMDIAG";
     private static readonly TimeSpan Every = TimeSpan.FromMinutes(5);
     private const int MaxLines = 2000;
     private static Timer? _timer;
 
     internal static string LogPath => Path.Combine(IslandPaths.CacheDir, "memory-diag.log");
 
+    internal static bool IsEnabled() => IsEnabled(Environment.GetEnvironmentVariable(EnableVariable));
+
+    internal static bool IsEnabled(string? value) => string.Equals(value, "1", StringComparison.Ordinal);
+
     public static void Start()
     {
-        if (_timer is not null) return;
+        if (!IsEnabled() || _timer is not null) return;
         _timer = new Timer(_ => Write(), null, TimeSpan.FromSeconds(30), Every);
     }
 

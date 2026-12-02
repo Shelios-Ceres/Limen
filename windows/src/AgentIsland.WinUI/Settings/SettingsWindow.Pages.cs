@@ -228,6 +228,7 @@ internal sealed partial class SettingsWindow
                 })));
 
         body.Children.Add(Section(L10n.Tr("About")));
+        var scale = Win32.GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
         var about = new SettingsExpander
         {
             Header = "Limen",
@@ -235,7 +236,7 @@ internal sealed partial class SettingsWindow
             HeaderIcon = new ImageIcon
             {
                 Source = Shell.Looks.Pixel
-                    ? Shell.PixelIcons.Logo()
+                    ? Shell.PixelIcons.Logo(scale)
                     : new BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "agentisland_logo_small.png"))),
             },
         };

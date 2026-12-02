@@ -241,6 +241,7 @@ public static class Program
                 ("PreferencesTests", PreferencesTests.RunAll, null),
                 ("CrashLogTests", CrashLogTests.RunAll, null),
                 ("RuntimeBoundaryTests", RuntimeBoundaryTests.RunAll, null),
+                ("MemoryAndIconTests", MemoryAndIconTests.RunAll, null),
             };
             foreach (var (name, run, windowsOnly) in suites)
             {

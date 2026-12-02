@@ -40,6 +40,10 @@ internal sealed partial class SettingsWindow : Window
     // the kit's style.
     private bool _pixel;
 
+    // 构建窗口壳时的主题/语言/DPI 签名；隐藏后再次打开时，仅在签名变化或被标记过期时重建壳。
+    private (bool Pixel, bool Dark, bool HighContrast, bool Chinese, uint Dpi) _shellSignature;
+    private bool _shellStale;
+
     private ListView _pages = null!;
 
     private List<IconElement> _pageIcons = new();
@@ -73,7 +77,21 @@ internal sealed partial class SettingsWindow : Window
         if (_shared is { AppWindow.IsVisible: false } hidden)
         {
             if (page is { } chosen) hidden._page = chosen;
-            hidden.Build();
+            else if (focus is not null) hidden._page = Page.Agents;
+            if (hidden._shellStale || hidden._shellSignature != hidden.CurrentShellSignature())
+            {
+                hidden.Build();
+            }
+            else if (hidden._pages.SelectedIndex != (int)hidden._page)
+            {
+                hidden.SelectPage(hidden._page);
+            }
+            else
+            {
+                // SelectedIndex 未变时 ListView 不会触发 SelectionChanged，需直接重建当前页避免白屏。
+                hidden.Show(hidden._page);
+            }
+            hidden._dirty = true;
             hidden._tick.Start();
         }
         _shared ??= new SettingsWindow(page);
@@ -85,10 +103,12 @@ internal sealed partial class SettingsWindow : Window
 
     /// Rebuilds the open window in the current language and look, on the
     /// same page. In place: closing it for a new one would leak GDI objects
-    /// (Chrome.Restyle). A hidden window is rebuilt when it opens.
+    /// (Chrome.Restyle). A hidden window is marked stale and rebuilt when it opens.
     public static void Relocalize()
     {
-        if (_shared is { AppWindow.IsVisible: true } window) window.Build();
+        if (_shared is null) return;
+        if (_shared.AppWindow.IsVisible) _shared.Build();
+        else _shared._shellStale = true;
     }
 
     private SettingsWindow(Page? page = null)
@@ -123,34 +143,53 @@ internal sealed partial class SettingsWindow : Window
 
         // Closing hides the window; its pages and their updates go until it
         // opens again.
-        Shell.Chrome.HideOnClose(this, () =>
-        {
-            _tick.Stop();
-            FollowDrawerStore(null);
-            _agents.Clear();
-            EndCostPage();
-            _scroll.Content = null;
-            Drawer.LookPreviews.Release();
-        });
+        Shell.Chrome.HideOnClose(this, ClearPageContent);
         _subscriptions.Add(() => FollowDrawerStore(null));
         _subscriptions.Add(EndCostPage);
         Closed += (_, _) =>
         {
-            _tick.Stop();
+            ClearPageContent();
             _subscriptions.Dispose();
             _shared = null;
         };
+    }
+
+    private (bool Pixel, bool Dark, bool HighContrast, bool Chinese, uint Dpi) CurrentShellSignature() =>
+        (Shell.Looks.Pixel, Shell.Brand.IsDark(), new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast,
+            L10n.IsChinese, Platform.Win32.GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)));
+
+    /// 隐藏或关闭窗口时停掉所有计时器与动效，并释放页面级强引用，避免后台持有整棵页面树。
+    private void ClearPageContent()
+    {
+        _tick.Stop();
+        StopMotions();
+        FollowDrawerStore(null);
+        _agents.Clear();
+        _cards.Clear();
+        _agentList = null;
+        _lineup = Array.Empty<(DisplayProvider, bool)>();
+        _lineupKey = "";
+        _drag = null;
+        _body = null;
+        _about = null;
+        _waiting = null;
+        EndCostPage();
+        if (_scroll is not null) _scroll.Content = null;
+        Drawer.LookPreviews.Release();
     }
 
     /// The frame and the pages in the current look and language, on the
     /// open page: when the window opens, and again on every switch.
     private void Build()
     {
+        StopMotions();
         var title = "Limen — " + L10n.Tr("Settings");
         var root = Content is null
             ? Shell.Chrome.Apply(this, title, 980, 720, 720, 520, Rescaled)
             : Shell.Chrome.Restyle(this, title);
         _pixel = Shell.Looks.Pixel;
+        _shellSignature = CurrentShellSignature();
+        _shellStale = false;
         _pages = new ListView { SelectionMode = ListViewSelectionMode.Single, Margin = _pixel ? new Thickness(4) : new Thickness(6, 4, 6, 4) };
         _pageIcons = new List<IconElement>();
         _scroll = PageScroller();
@@ -258,6 +297,17 @@ internal sealed partial class SettingsWindow : Window
     private void Show(Page page, bool keepOffset = false)
     {
         CloseToolTips();
+        _regroup?.Stop();
+        _regroup = null;
+        _arrive?.Stop();
+        _arrive = null;
+        _lift?.Stop();
+        _lift = null;
+        _room?.Stop();
+        _room = null;
+        _following?.Invoke();
+        _following = null;
+        FollowDrawerStore(null);
         _page = page;
         Preferences.Set(PageKey, page.ToString());
         _agents.Clear();
@@ -266,6 +316,7 @@ internal sealed partial class SettingsWindow : Window
         _lineup = Array.Empty<(DisplayProvider, bool)>();
         _lineupKey = "";
         _drag = null;
+        _about = null;
         EndCostPage();
         var body = new StackPanel { Spacing = CardGap, MaxWidth = 1000, Padding = new Thickness(40, 28, 40, 40) };
         switch (page)

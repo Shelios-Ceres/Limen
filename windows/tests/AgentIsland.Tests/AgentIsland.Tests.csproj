@@ -15,6 +15,8 @@
     <Compile Include="..\..\src\AgentIsland.WinUI\Drawer\ICharacterEngine.cs" Link="Presentation\ICharacterEngine.cs" />
     <Compile Include="..\..\src\AgentIsland.WinUI\Drawer\V8CharacterEngine.cs" Link="Presentation\V8CharacterEngine.cs" />
     <Compile Include="..\..\src\AgentIsland.WinUI\Diagnostics.cs" Link="Presentation\Diagnostics.cs" />
+    <Compile Include="..\..\src\AgentIsland.WinUI\Platform\MemoryDiagnostics.cs" Link="Presentation\MemoryDiagnostics.cs" />
+    <Compile Include="..\..\src\AgentIsland.WinUI\Shell\PixelIconSizing.cs" Link="Presentation\PixelIconSizing.cs" />
   </ItemGroup>
 
   <!-- The look and theme tests run the shipped engines in V8, as the drawer does. -->

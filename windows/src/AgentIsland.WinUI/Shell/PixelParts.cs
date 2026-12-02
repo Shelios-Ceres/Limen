@@ -34,11 +34,11 @@ public sealed class PixelRule : Grid
     {
         var scale = XamlRoot?.RasterizationScale ?? 1;
         double Px(double dip) => Math.Round(dip * scale) / scale;
-        var dashes = new GeometryGroup();
+        var dashes = new PathGeometry();
         for (var x = 0.0; x < ActualWidth; x += 4 * PixelPlate.Cell)
         {
             var right = Math.Min(x + 2 * PixelPlate.Cell, ActualWidth);
-            dashes.Children.Add(new RectangleGeometry { Rect = new Rect(Px(x), 0, Px(right) - Px(x), Px(PixelPlate.Cell)) });
+            dashes.Figures.Add(PixelPlate.RectFigure(Px(x), 0, Px(right) - Px(x), Px(PixelPlate.Cell)));
         }
         _dashes.Data = dashes;
     }
