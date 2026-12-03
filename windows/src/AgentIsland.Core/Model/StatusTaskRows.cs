@@ -223,6 +223,11 @@ public static class StatusTaskRows
                 break;
         }
         var detail = prompt is { } r && r.Phase == phase ? r.Detail : null;
+        if (session.Tool == TriggerTool.Antigravity && session.TurnEnded && phase == AgentPhase.NetworkTrouble
+            && detail != L10n.Tr("No internet connection"))
+        {
+            detail = L10n.Tr("Connection dropped");
+        }
         return new MainTask(session, new StatusTaskRow(session.Id, StatusRowKind.Task, 0, MainName(session.Label), state, Short(phase))
         {
             Activity = Full(phase),

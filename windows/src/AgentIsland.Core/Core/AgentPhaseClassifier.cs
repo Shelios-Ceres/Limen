@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace AgentIsland.Core;
 
@@ -34,7 +35,7 @@ public static class AgentPhaseClassifier
         try
         {
             if (tool == TriggerTool.Claude && IsJsonl(transcriptPath) && ClaudePrompt(transcriptPath, now) is { } prompt) return prompt;
-            return ContentReading(tool, transcriptPath) is { } reading ? Age(reading, now) : null;
+            return ContentReading(tool, transcriptPath) is { } cached ? Age(cached.Reading, now, cached.RetryAttempt) : null;
         }
         catch (IOException)
         {
@@ -87,7 +88,7 @@ public static class AgentPhaseClassifier
     /// yet, and Age applies the real clock afterwards.
     private static readonly DateTimeOffset BeforeAnyLine = DateTimeOffset.MinValue;
 
-    private static readonly Dictionary<string, (long Ticks, long Size, PhaseReading Reading)> ContentReadings =
+    private static readonly Dictionary<string, (long Ticks, long Size, PhaseReading Reading, int? RetryAttempt)> ContentReadings =
         new(StringComparer.Ordinal);
 
     /// The drawer asks about each busy or waiting agent twice a second, and a
@@ -95,16 +96,20 @@ public static class AgentPhaseClassifier
     /// content says depends only on the content (transcripts are append-only),
     /// so it is kept per write time and length, and per language for the
     /// details; only its age is worked out on every call.
-    private static PhaseReading? ContentReading(TriggerTool tool, string path)
+    private static (PhaseReading Reading, int? RetryAttempt)? ContentReading(TriggerTool tool, string path)
     {
-        Func<PhaseReading>? read = tool switch
+        Func<(PhaseReading Reading, int? RetryAttempt)>? read = tool switch
         {
-            TriggerTool.Claude when IsJsonl(path) => () => Claude(ReadTail(path), BeforeAnyLine),
-            TriggerTool.Codex when IsJsonl(path) => () => Codex(ReadTail(path), BeforeAnyLine),
-            TriggerTool.Kimi when IsJsonl(path) => () => Kimi(ReadTail(path), BeforeAnyLine),
-            TriggerTool.Grok when IsJsonl(path) => () => Grok(ReadTail(path), BeforeAnyLine),
-            TriggerTool.Antigravity when IsJsonl(path) => () => Antigravity(ReadTail(path), BeforeAnyLine),
-            TriggerTool.DeepSeek => () => DeepSeek(ZstdLog.TailLines(path, TailBytes * 2), BeforeAnyLine),
+            TriggerTool.Claude when IsJsonl(path) => () => (Claude(ReadTail(path), BeforeAnyLine), null),
+            TriggerTool.Codex when IsJsonl(path) => () => (Codex(ReadTail(path), BeforeAnyLine), null),
+            TriggerTool.Kimi when IsJsonl(path) => () => (Kimi(ReadTail(path), BeforeAnyLine), null),
+            TriggerTool.Grok when IsJsonl(path) => () => (Grok(ReadTail(path), BeforeAnyLine), null),
+            TriggerTool.Antigravity when IsJsonl(path) => () =>
+            {
+                var reading = AntigravityCore(ReadTail(path), BeforeAnyLine, out var retryAttempt);
+                return (reading, retryAttempt);
+            },
+            TriggerTool.DeepSeek => () => (DeepSeek(ZstdLog.TailLines(path, TailBytes * 2), BeforeAnyLine), null),
             _ => null,
         };
         if (read is null) return null;
@@ -114,21 +119,32 @@ public static class AgentPhaseClassifier
         var key = tool.RawValue() + (Localization.L10n.IsChinese ? "|zh|" : "|en|") + path;
         lock (ContentReadings)
         {
-            if (ContentReadings.TryGetValue(key, out var cached) && cached.Ticks == ticks && cached.Size == size) return cached.Reading;
+            if (ContentReadings.TryGetValue(key, out var cached) && cached.Ticks == ticks && cached.Size == size)
+                return (cached.Reading, cached.RetryAttempt);
         }
-        var reading = read();
+        var result = read();
         lock (ContentReadings)
         {
             if (ContentReadings.Count > 512) ContentReadings.Clear();
-            ContentReadings[key] = (ticks, size, reading);
+            ContentReadings[key] = (ticks, size, result.Reading, result.RetryAttempt);
         }
-        return reading;
+        return result;
     }
 
     /// The same reading as one taken at `now`: a subagent call shown as
     /// spawning turns to waiting on it, and Aged applies.
-    private static PhaseReading Age(PhaseReading reading, DateTimeOffset now)
+    private static PhaseReading Age(PhaseReading reading, DateTimeOffset now, int? antigravityNetworkRetryAttempt = null)
     {
+        if (antigravityNetworkRetryAttempt is { } attempt && reading.At is { } retryAt)
+        {
+            if (now < retryAt + SessionTurnState.RetryGrace)
+            {
+                return attempt >= SessionTurnState.RetriesBeforeTrouble
+                    ? new(AgentPhase.NetworkTrouble, Localization.L10n.TrFormat("Reconnecting · attempt {0}", attempt), retryAt)
+                    : Aged(new(AgentPhase.Thinking, null, retryAt), now);
+            }
+            return Aged(new(AgentPhase.NetworkTrouble, Localization.L10n.Tr("Connection dropped"), retryAt), now);
+        }
         if (reading.Phase == AgentPhase.Spawning && reading.At is { } since && now - since > SpawnShownFor)
             reading = reading with { Phase = AgentPhase.WaitingOnAgents };
         return Aged(reading, now);
@@ -460,8 +476,12 @@ public static class AgentPhaseClassifier
     /// So a response with calls and nothing after it is that tool at work, a
     /// result is the model working on it, and a response without calls is
     /// the model having answered. `created_at` is ISO 8601.
-    public static PhaseReading Antigravity(IReadOnlyList<string> lines, DateTimeOffset now)
+    public static PhaseReading Antigravity(IReadOnlyList<string> lines, DateTimeOffset now) =>
+        AntigravityCore(lines, now, out _);
+
+    private static PhaseReading AntigravityCore(IReadOnlyList<string> lines, DateTimeOffset now, out int? networkRetryAttempt)
     {
+        networkRetryAttempt = null;
         for (var i = lines.Count - 1; i >= 0; i--)
         {
             using var doc = Jsonl.TryParseLine(lines[i]);
@@ -473,18 +493,58 @@ public static class AgentPhaseClassifier
             {
                 case ("USER_EXPLICIT", _):
                     return Aged(new(AgentPhase.Thinking, null, at), now);
+                case ("SYSTEM", "CHECKPOINT"):
+                    return new(AgentPhase.Idle, null, at);
+                case ("SYSTEM", "ERROR_MESSAGE"):
+                {
+                    var errText = NonBlank(Jsonl.GetString(root, "error")) ?? Jsonl.GetString(root, "content");
+                    var trouble = SessionTurnState.TroubleFrom(errText);
+                    var attempt = SessionTurnState.AntigravityErrorAttempt(errText);
+                    if (trouble == TurnTrouble.AuthRequired)
+                    {
+                        return Aged(new(AgentPhase.AuthRequired, null, at), now);
+                    }
+                    if (trouble == TurnTrouble.Network)
+                    {
+                        if (attempt is { } n)
+                        {
+                            networkRetryAttempt = n;
+                            if (at is { } t && now < t + SessionTurnState.RetryGrace)
+                            {
+                                return n >= SessionTurnState.RetriesBeforeTrouble
+                                    ? new(AgentPhase.NetworkTrouble, Localization.L10n.TrFormat("Reconnecting · attempt {0}", n), at)
+                                    : Aged(new(AgentPhase.Thinking, null, at), now);
+                            }
+                        }
+                        return Aged(new(AgentPhase.NetworkTrouble, Localization.L10n.Tr("Connection dropped"), at), now);
+                    }
+                    return Aged(new(AgentPhase.Failed, AntigravityFailedDetail(errText), at), now);
+                }
                 case ("MODEL", "PLANNER_RESPONSE"):
+                    if (Jsonl.GetString(root, "status") == "ERROR")
+                    {
+                        var error = Jsonl.GetString(root, "error");
+                        return SessionTurnState.TroubleFrom(error) switch
+                        {
+                            TurnTrouble.AuthRequired => Aged(new(AgentPhase.AuthRequired, null, at), now),
+                            TurnTrouble.Network => Aged(new(AgentPhase.NetworkTrouble, Localization.L10n.Tr("Connection dropped"), at), now),
+                            _ => Aged(new(AgentPhase.Failed, AntigravityFailedDetail(error), at), now),
+                        };
+                    }
                     if (LastToolCall(root) is { } call) return Aged(Tool(call, at, now), now);
                     return Jsonl.GetString(root, "content") is { Length: > 0 }
                         ? Aged(new(AgentPhase.Finished, null, at), now)
                         : Aged(new(AgentPhase.Thinking, null, at), now);
                 case ("MODEL", _):
+                    // GENERIC (含中间态工具/MCP 校验 status == "ERROR") 保持 Thinking，不污染阶段。
                     return Aged(new(AgentPhase.Thinking, null, at), now);
                 default:
                     continue; // system and ephemeral messages
             }
         }
         return new(AgentPhase.Idle, null, null);
+
+        static string? NonBlank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
         static string? LastToolCall(JsonElement step)
         {
@@ -496,6 +556,35 @@ public static class AgentPhaseClassifier
             }
             return name;
         }
+    }
+
+    /// Static, sanitized failure reason for Antigravity — never surfaces raw error text.
+    private static string AntigravityFailedDetail(string? errorText)
+    {
+        if (SessionTurnState.TroubleFrom(errorText) == TurnTrouble.RateLimited)
+            return Localization.L10n.Tr("Interrupted by a rate limit");
+        if (!string.IsNullOrWhiteSpace(errorText))
+        {
+            var lower = errorText.ToLowerInvariant();
+            if (lower.Contains("overloaded", StringComparison.Ordinal)
+                || lower.Contains("service unavailable", StringComparison.Ordinal)
+                || lower.Contains("service_unavailable", StringComparison.Ordinal)
+                || lower.Contains("serviceunavailable", StringComparison.Ordinal)
+                || Regex.IsMatch(lower, @"\b503\b"))
+            {
+                return Localization.L10n.Tr("Service overloaded");
+            }
+            if (lower.Contains("not found", StringComparison.Ordinal)
+                || lower.Contains("not_found", StringComparison.Ordinal)
+                || lower.Contains("unknown model", StringComparison.Ordinal)
+                || lower.Contains("model not found", StringComparison.Ordinal)
+                || Regex.IsMatch(lower, @"\bnotfound\b")
+                || Regex.IsMatch(lower, @"\b404\b"))
+            {
+                return Localization.L10n.Tr("Model unavailable");
+            }
+        }
+        return Localization.L10n.Tr("Execution interrupted");
     }
 
     /// The x.ai tool name; an MCP call through use_tool reads as that MCP

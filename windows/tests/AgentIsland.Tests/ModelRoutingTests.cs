@@ -105,14 +105,21 @@ public static class ModelRoutingTests
 
     private static void TailExtractionCachingSwitchingAndTaskTrees()
     {
-        // 1. Antigravity: PLANNER_RESPONSE + CHECKPOINT + USER_EXPLICIT at tail
+        // 1. Antigravity: PLANNER_RESPONSE + SYSTEM_MESSAGE / CHECKPOINT / USER_EXPLICIT at tail
         var agyDone = SessionTurnState.Antigravity(new[]
         {
             """{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","created_at":"2026-12-03T01:00:00Z","content":"hi"}""",
             """{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-03T01:00:05Z","model":"claude-opus-4-6","content":"done"}""",
-            """{"step_index":3,"source":"SYSTEM","type":"CHECKPOINT","created_at":"2026-12-03T01:00:06Z","model":"gemini-4-neon"}""",
+            """{"step_index":3,"source":"SYSTEM","type":"SYSTEM_MESSAGE","created_at":"2026-12-03T01:00:06Z","model":"gemini-4-neon"}""",
         });
         Expect(agyDone.IsDone && agyDone.Model == "gemini-4-neon", $"AGY extracts latest root model (got '{agyDone.Model}')");
+
+        var agyCheckpoint = SessionTurnState.Antigravity(new[]
+        {
+            """{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"2026-12-03T01:00:05Z","model":"claude-opus-4-6","content":"done"}""",
+            """{"step_index":3,"source":"SYSTEM","type":"CHECKPOINT","created_at":"2026-12-03T01:00:06Z","model":"gemini-4-neon"}""",
+        });
+        Expect(agyCheckpoint.Idle && agyCheckpoint.Model == "gemini-4-neon", $"AGY CHECKPOINT clears turn to Idle while preserving latest model (got '{agyCheckpoint.Model}')");
 
         var agyNewTurn = SessionTurnState.Antigravity(new[]
         {

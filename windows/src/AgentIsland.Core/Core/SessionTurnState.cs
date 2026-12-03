@@ -34,8 +34,8 @@ public static class SessionTurnState
     /// Agents retry a failed request on their own, and single retries recover
     /// within seconds (every one in two months of real logs did), so only a
     /// third straight failure counts, for as long as the next try could take.
-    private const int RetriesBeforeTrouble = 3;
-    private static readonly TimeSpan RetryGrace = TimeSpan.FromSeconds(60);
+    internal const int RetriesBeforeTrouble = 3;
+    internal static readonly TimeSpan RetryGrace = TimeSpan.FromSeconds(60);
 
     public static SessionTurnStatus Claude(IReadOnlyList<string> lines) =>
         ClaudeCore(lines, sidechainIsTheConversation: false);
@@ -320,12 +320,14 @@ public static class SessionTurnState
     {
         if (string.IsNullOrWhiteSpace(text)) return TurnTrouble.Failed;
         var lower = text.ToLowerInvariant();
-        if (Has(lower, "session limit", "usage limit", "usage_limit", "rate limit", "rate_limit", "quota")
+        if (Has(lower, "session limit", "usage limit", "usage_limit", "rate limit", "rate_limit", "quota",
+                "resource_exhausted", "resource exhausted", "model_capacity_exhausted", "capacity_exhausted",
+                "too many requests")
             || Regex.IsMatch(lower, @"\b429\b"))
         {
             return TurnTrouble.RateLimited;
         }
-        if (Has(lower, "not logged in", "/login", "authenticat", "unauthorized", "invalid api key")
+        if (Has(lower, "not logged in", "/login", "authenticat", "unauthenticated", "unauthorized", "invalid api key")
             || Regex.IsMatch(lower, @"\b401\b"))
         {
             return TurnTrouble.AuthRequired;
@@ -333,12 +335,31 @@ public static class SessionTurnState
         if (Has(lower, "connection error", "connection dropped", "connection reset", "connection refused",
                 "stream disconnected", "error sending request", "econnreset", "econnrefused", "etimedout",
                 "enotfound", "eai_again", "socket hang up", "timed out", "timeout", "network", "dns",
-                "apiconnectionerror"))
+                "apiconnectionerror", "unexpected eof", "stream was interrupted", "stream reading error",
+                "dial tcp", "tls handshake", "broken pipe", "context deadline exceeded")
+            || Regex.IsMatch(lower, @":\s*eof\b"))
         {
             return TurnTrouble.Network;
         }
         return TurnTrouble.Failed;
     }
+
+    private static readonly Regex AntigravityAttemptRegex = new(
+        @"api error\s*\(\s*attempt\s+(\d+)\s*\)\s*:",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    /// Parses Antigravity's `API error (attempt N):` retry prefix.
+    internal static int? AntigravityErrorAttempt(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var match = AntigravityAttemptRegex.Match(text);
+        return match.Success && int.TryParse(match.Groups[1].Value, out var attempt) && attempt > 0
+            ? attempt
+            : null;
+    }
+
+    private static string? NonBlank(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value;
 
     private static bool Has(string text, params string[] needles) =>
         needles.Any(needle => text.Contains(needle, StringComparison.Ordinal));
@@ -482,15 +503,56 @@ public static class SessionTurnState
                 ? "ag:" + index
                 : null;
 
+            var type = Jsonl.GetString(root, "type");
+            var status = Jsonl.GetString(root, "status");
+            var error = Jsonl.GetString(root, "error");
+
             switch (source)
             {
                 case "MODEL":
-                    var spoke = Jsonl.GetString(root, "type") == "PLANNER_RESPONSE"
-                        && !AntigravityHasToolCalls(root)
-                        && Jsonl.GetString(root, "content") is { Length: > 0 };
-                    return new SessionTurnStatus(spoke, key, stamp, Model: model ?? FindAntigravityModel(lines, i - 1));
+                    if (type == "PLANNER_RESPONSE" && status == "ERROR")
+                    {
+                        var trouble = TroubleFrom(error);
+                        return new SessionTurnStatus(true, key, stamp, Trouble: trouble, Model: model ?? FindAntigravityModel(lines, i - 1));
+                    }
+                    if (type == "PLANNER_RESPONSE")
+                    {
+                        var spoke = !AntigravityHasToolCalls(root)
+                            && Jsonl.GetString(root, "content") is { Length: > 0 };
+                        return new SessionTurnStatus(spoke, key, stamp, Model: model ?? FindAntigravityModel(lines, i - 1));
+                    }
+                    // GENERIC (含中间态工具/MCP 校验 status == "ERROR") 不算回合出错，保持 Working。
+                    return new SessionTurnStatus(false, key, stamp, Model: model ?? FindAntigravityModel(lines, i - 1));
                 case "USER_EXPLICIT":
                     return new SessionTurnStatus(false, key, stamp, Model: model ?? FindAntigravityModel(lines, i - 1));
+                case "SYSTEM":
+                    if (type == "CHECKPOINT")
+                    {
+                        return new SessionTurnStatus(false, key, stamp, Idle: true, Model: model ?? FindAntigravityModel(lines, i - 1));
+                    }
+                    if (type == "ERROR_MESSAGE")
+                    {
+                        var errText = NonBlank(error) ?? Jsonl.GetString(root, "content");
+                        var trouble = TroubleFrom(errText);
+                        var attempt = AntigravityErrorAttempt(errText);
+                        var resolvedModel = model ?? FindAntigravityModel(lines, i - 1);
+                        if (attempt is { } n && trouble == TurnTrouble.Network)
+                        {
+                            return new SessionTurnStatus(
+                                false,
+                                key,
+                                stamp,
+                                Trouble: trouble,
+                                RetryingUntil: n >= RetriesBeforeTrouble && stamp is { } at ? at + RetryGrace : null,
+                                Model: resolvedModel);
+                        }
+                        if (attempt is { } n2)
+                        {
+                            return new SessionTurnStatus(n2 >= RetriesBeforeTrouble, key, stamp, Trouble: trouble, Model: resolvedModel);
+                        }
+                        return new SessionTurnStatus(false, key, stamp, Trouble: trouble, Model: resolvedModel);
+                    }
+                    continue;
                 default:
                     continue;
             }

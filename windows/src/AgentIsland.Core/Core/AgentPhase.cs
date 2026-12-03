@@ -46,7 +46,7 @@ public static class AgentPhases
     };
 
     public static bool IsWork(AgentPhase phase) =>
-        phase is not (AgentPhase.Idle or AgentPhase.Finished or AgentPhase.NetworkTrouble or AgentPhase.AuthRequired);
+        phase is not (AgentPhase.Idle or AgentPhase.Finished or AgentPhase.Failed or AgentPhase.NetworkTrouble or AgentPhase.AuthRequired);
 
     /// The scanner's state decides whether the agent is working at all; the
     /// transcript only refines HOW it works. A transcript lagging behind the

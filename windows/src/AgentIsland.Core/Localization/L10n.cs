@@ -237,6 +237,11 @@ public static class L10n
         ["Network trouble"] = "网络异常",
         ["No internet connection"] = "没有网络连接",
         ["Reconnecting · attempt {0} of {1}"] = "正在重连 · 第 {0}/{1} 次",
+        ["Reconnecting · attempt {0}"] = "正在重连 · 第 {0} 次",
+        ["Execution interrupted"] = "执行中断",
+        ["Service overloaded"] = "服务过载",
+        ["Model unavailable"] = "模型暂不可用",
+        ["Connection dropped"] = "连接断开",
         ["Interrupted by a rate limit"] = "被限流打断",
         ["Sign-in needed"] = "需要登录",
         ["Idle"] = "空闲",
@@ -620,5 +625,10 @@ public static class L10n
         ["5h (card)"] = "5h",
         ["{0} running (tasks)"] = "{0} running",
         ["{0} failed (tasks)"] = "{0} failed",
+        ["Execution interrupted"] = "Execution interrupted",
+        ["Service overloaded"] = "Service overloaded",
+        ["Model unavailable"] = "Model unavailable",
+        ["Connection dropped"] = "Connection dropped",
+        ["Reconnecting · attempt {0}"] = "Reconnecting · attempt {0}",
     };
 }

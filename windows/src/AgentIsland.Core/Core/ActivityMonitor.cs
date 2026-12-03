@@ -107,7 +107,7 @@ public sealed class ActivityMonitor : INotifyPropertyChanged
     /// 测试缝：哪些 agent 已经没有进程。默认读真实进程表；测试里换掉，免得结果取决于这台机器开着什么。
     internal Func<IReadOnlySet<TriggerTool>> GoneProcesses { get; set; } = AgentProcesses.Gone;
     internal Func<IReadOnlySet<TriggerTool>> GoneDesktopApps { get; set; } = AgentProcesses.DesktopGone;
-    internal Func<TriggerTool, string, DateTimeOffset, PhaseReading?> ClassifyPhase { get; set; } = CachedPhase.Classify;
+    internal Func<TriggerTool, string, DateTimeOffset, PhaseReading?> ClassifyPhase { get; set; } = AgentPhaseClassifier.Classify;
     internal Task? LastScan { get; private set; }
 
     private UiTimer? _timer;

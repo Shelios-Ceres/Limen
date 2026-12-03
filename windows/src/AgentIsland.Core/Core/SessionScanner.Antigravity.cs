@@ -57,8 +57,13 @@ public static partial class SessionScanner
                 if (!Facts(path).Exists) continue;
                 rows.TryGetValue(conversation, out var row);
                 var state = SessionState(path, now, lastWorking, null, SessionTurnState.Antigravity);
+                var turn = ReadTurn(path, SessionTurnState.Antigravity, p => TailLines(p)).Turn;
                 var lastCall = AntigravityLastCall(path);
-                var (status, asking) = AntigravityStatus(state.Status, row, lastCall, now - state.Modified);
+                var (status, asking, promotedError) = AntigravityStatus(
+                    state.Status, row, lastCall, now - state.Modified, state.TurnEnded, turn.Trouble);
+                var effectiveTurnEnded = state.TurnEnded || promotedError;
+                var effectiveTurnFailed = status != ActivityState.Working && status != ActivityState.Idle
+                    && (promotedError || (status == ActivityState.NeedsYou && turn.Trouble != TurnTrouble.None));
                 var cwd = row?.Workspace ?? AntigravityWorkspace(root, conversation) ?? "";
                 var label = row?.Title
                     ?? AntigravityTitle(path)
@@ -74,9 +79,10 @@ public static partial class SessionScanner
                     state.TurnKey,
                     SessionLaunchTarget.Cli)
                 {
-                    TurnEnded = status == ActivityState.NeedsYou || (status == ActivityState.Idle && state.TurnEnded),
+                    TurnEnded = status != ActivityState.Working && (status == ActivityState.NeedsYou || effectiveTurnEnded),
+                    TurnFailed = effectiveTurnFailed,
                     // 在问用户：和 Kimi 一样，会话仍算在跑，由 PendingPrompt 说它在等你；
-                    // NeedsYou 在这里只表示“做完了”。
+                    // NeedsYou 在这里只表示“做完了”或“出错中断”。
                     PendingPrompt = asking ? new PhaseReading(AgentPhase.Asking, lastCall, state.Modified) : null,
                     Model = SessionModel(path, SessionTurnState.Antigravity),
                 };
@@ -219,11 +225,43 @@ public static partial class SessionScanner
     internal static (ActivityState Status, bool Asking) AntigravityStatus(
         ActivityState fromTranscript, AntigravityRow? row, string? lastCall, TimeSpan quiet)
     {
-        if (row is null || AntigravityRunning(row) is not { } running) return (fromTranscript, false);
-        if (running) return (fromTranscript == ActivityState.Idle ? ActivityState.Idle : ActivityState.Working, false);
-        if (fromTranscript != ActivityState.Working) return (fromTranscript, false);
-        if (lastCall is "ask_question" or "exit_plan_mode") return (ActivityState.Working, true);
-        return (quiet < AntigravityDbLag ? ActivityState.Working : ActivityState.Idle, false);
+        var (status, asking, _) = AntigravityStatus(
+            fromTranscript, row, lastCall, quiet, turnEnded: false, trouble: TurnTrouble.None);
+        return (status, asking);
+    }
+
+    internal static (ActivityState Status, bool Asking, bool PromotedError) AntigravityStatus(
+        ActivityState fromTranscript, AntigravityRow? row, string? lastCall, TimeSpan quiet,
+        bool turnEnded, TurnTrouble trouble)
+    {
+        if (row is null || AntigravityRunning(row) is not { } running) return (fromTranscript, false, false);
+        if (running)
+        {
+            if (fromTranscript == ActivityState.Idle) return (ActivityState.Idle, false, false);
+            if (!turnEnded && fromTranscript == ActivityState.NetworkTrouble) return (ActivityState.NetworkTrouble, false, false);
+            return (ActivityState.Working, false, false);
+        }
+        // DB 已切 *_IDLE：活跃重连中的 NetworkTrouble 在超过 AntigravityDbLag 后直接晋升为终止错误态。
+        if (fromTranscript == ActivityState.NetworkTrouble && !turnEnded
+            && quiet >= AntigravityDbLag && quiet < NeedsYouCap && trouble != TurnTrouble.None)
+        {
+            return (ActivityState.NetworkTrouble, false, true);
+        }
+        if (fromTranscript != ActivityState.Working) return (fromTranscript, false, false);
+        if (lastCall is "ask_question" or "exit_plan_mode") return (ActivityState.Working, true, false);
+        if (quiet < AntigravityDbLag) return (ActivityState.Working, false, false);
+        // 尾部停在 SYSTEM/ERROR_MESSAGE 且 DB 已 *_IDLE：在 NeedsYouCap 窗口内晋升为终止错误态。
+        if (quiet < NeedsYouCap && trouble != TurnTrouble.None)
+        {
+            var promoted = trouble switch
+            {
+                TurnTrouble.Network => ActivityState.NetworkTrouble,
+                TurnTrouble.AuthRequired => ActivityState.AuthRequired,
+                _ => ActivityState.NeedsYou,
+            };
+            return (promoted, false, true);
+        }
+        return (ActivityState.Idle, false, false);
     }
 
     /// null：这一行没说它在不在跑。
@@ -254,8 +292,10 @@ public static partial class SessionScanner
                 if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object) continue;
                 var root = doc.RootElement;
                 var source = Jsonl.GetString(root, "source");
+                if (source == "SYSTEM" && Jsonl.GetString(root, "type") is "ERROR_MESSAGE" or "CHECKPOINT") break;
                 if (source is not ("MODEL" or "USER_EXPLICIT")) continue;
                 if (source == "MODEL" && Jsonl.GetString(root, "type") == "PLANNER_RESPONSE"
+                    && Jsonl.GetString(root, "status") != "ERROR"
                     && root.TryGetProperty("tool_calls", out var calls) && calls.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var entry in calls.EnumerateArray())

@@ -159,9 +159,13 @@ public static class RoutedActivity
                         : null);
                 var phase = AgentPhases.Combine(top.Status, reading, top.TurnFailed);
                 var detail = reading is { } r && r.Phase == phase ? r.Detail : null;
-                if (phase == AgentPhase.NetworkTrouble && detail is null && isOffline)
+                if (phase == AgentPhase.NetworkTrouble && isOffline && (detail is null || top.TurnEnded))
                 {
                     detail = L10n.Tr("No internet connection");
+                }
+                else if (top.Tool == TriggerTool.Antigravity && top.TurnEnded && phase == AgentPhase.NetworkTrouble)
+                {
+                    detail = L10n.Tr("Connection dropped");
                 }
 
                 if (winner is null
