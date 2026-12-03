@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using AgentIsland.Localization;
 using AgentIsland.Model;
 using AgentIsland.WinUI.Shell;
@@ -286,14 +288,18 @@ internal sealed partial class HoverCard
         };
     }
 
-    /// 一个 agent 的分段：头部一行（头像、名字、套餐，右边是额度或“空闲”），任务列表，
-    /// 警告，单角色卡再加 token 行。
+    /// 一个 agent 的分段：头部一行（头像、名字、套餐，右边是精简状态或“空闲”），单角色卡紧接眉栏电池槽，
+    /// 再接任务列表、警告，单角色卡再加 token 行。
     private UIElement Section(StatusCard card, uint swatch, bool pixel, bool single, double column, Dictionary<string, StatusTaskState> states)
     {
         // Rows indent past the face; the pixel panel keeps whole cells.
         var indent = pixel ? 14.0 : 24.0;
         var panel = new StackPanel();
-        panel.Children.Add(Head(card, swatch, pixel, single, column));
+        panel.Children.Add(Head(card, swatch, pixel, column));
+        if (single && card.Quota is { Windows.Count: > 0 } own)
+        {
+            panel.Children.Add(QuotaBrow(own, swatch, pixel));
+        }
         if (card.TaskRows.Count > 0)
         {
             panel.Children.Add(Tasks(card.TaskRows, indent, column - indent, pixel, states));
@@ -301,10 +307,6 @@ internal sealed partial class HoverCard
         else if (card.Loading)
         {
             panel.Children.Add(Caption(L10n.Tr("Reading sessions…"), "TextFillColorTertiaryBrush", new Thickness(indent, 8, 0, 0)));
-        }
-        else if (single && card.Quota is not null)
-        {
-            panel.Children.Add(Caption(card.Away ?? L10n.Tr("Idle"), "TextFillColorTertiaryBrush", new Thickness(indent, 8, 0, 0)));
         }
         if (card.Warnings.Count > 0) panel.Children.Add(Warnings(card.Warnings, indent, pixel));
         if (single && card.Tokens is { } tokens)
@@ -314,9 +316,9 @@ internal sealed partial class HoverCard
         return panel;
     }
 
-    /// 头部一行。单角色卡右边是这一家的紧凑额度；没有任务时右边写“空闲”或应用不在的说法。
-    /// 放不下时先去掉套餐 chip，再只留用得更多的那个窗口（设计稿 §2.6）。
-    private FrameworkElement Head(StatusCard card, uint swatch, bool pixel, bool single, double column)
+    /// 头部一行。左侧为头像、名字与套餐 chip；右侧显示精简状态（无任务时为“空闲”/应用不在，有任务时为最紧急汇总）。
+    /// 放不下时先去掉套餐 chip，仍放不下则省略右侧状态词。
+    private FrameworkElement Head(StatusCard card, uint swatch, bool pixel, double column)
     {
         var who = new StackPanel { Orientation = Orientation.Horizontal };
         who.Children.Add(pixel
@@ -348,65 +350,127 @@ internal sealed partial class HoverCard
             who.Children.Add(chip);
         }
         FrameworkElement? right = null;
-        StatusQuota? quota = null;
-        if (single && card.Quota is { } own)
+        if (card.TaskRows.Count > 0)
         {
-            quota = own;
-            right = QuotaText(own, own.Windows, null, pixel);
+            var tally = StatusTaskRows.Tally(card.TaskRows);
+            var status = Caption(StatusTaskRows.Summary(card.TaskRows, urgentOnly: true), "TextFillColorSecondaryBrush");
+            if (tally.Errors > 0) status.Foreground = Ink("Critical");
+            else if (tally.Waiting > 0) status.Foreground = Ink("Caution");
+            right = status;
         }
-        else if (card.TaskRows.Count == 0 && !card.Loading)
+        else if (!card.Loading)
         {
             right = Caption(card.Away ?? L10n.Tr("Idle"), "TextFillColorTertiaryBrush");
         }
         var head = new Grid { ColumnSpacing = 8 };
-        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         Place(head, who, 0, 0);
         if (right is null) return head;
         Faced(who);
         Faced(right);
         bool Fits() => Wide(who) + 8 + Wide(right) <= column;
         if (!Fits() && chip is not null) who.Children.Remove(chip);
-        if (!Fits() && quota is { Windows.Count: > 1, Busiest: { } busiest }) right = Faced(QuotaText(quota, new[] { busiest }, null, pixel));
+        if (!Fits())
+        {
+            // 有任务汇总空间不足时省略；离线原因 / Idle 只要剩宽 >= 24 DIP 就保留并在 1* 列内截断显示。
+            if (card.TaskRows.Count > 0 || column - Wide(who) - 8 < 24) return head;
+        }
         right.VerticalAlignment = VerticalAlignment.Center;
         right.HorizontalAlignment = HorizontalAlignment.Right;
         Place(head, right, 0, 1);
         return head;
     }
 
-    /// 紧凑额度：“5h 38% · 周 61%”。标签用三级墨色，数字用二级（旧读数也用三级，Classic 后面加时钟图标），
-    /// 到 90% 的数字用 Critical（Classic 再加粗）。lead 是全员卡钉住的那家的名字。
-    private static TextBlock QuotaText(StatusQuota quota, IEnumerable<StatusQuotaWindow> windows, string? lead, bool pixel)
+    /// 供 Classic M4 Refresh 动画把整块眉栏电池槽当作原子元素比对与平滑淡入/淡出（Grid 原生支持 CornerRadius/Padding/Background 且非密封）。
+    private sealed class QuotaBrowPlate : Grid
     {
-        var text = new TextBlock { FontSize = pixel ? 12 : 11, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
-        var label = Res<Brush>("TextFillColorTertiaryBrush");
-        if (lead is not null) text.Inlines.Add(new Run { Text = lead + " ", Foreground = label });
-        var first = true;
-        foreach (var window in windows)
+        public string Signature { get; set; } = "";
+    }
+
+    /// 眉栏电池槽：柔和浅底条内双列等宽排布 5h / Wk 两个窗口（1 个窗口时左对齐占第 0 列）。
+    private static QuotaBrowPlate QuotaBrow(StatusQuota quota, uint swatch, bool pixel, Thickness? margin = null)
+    {
+        var stripColor = pixel
+            ? Brand.Rgb(_dark ? 0x262731u : 0xF4EFE3u)
+            : Brand.Rgb(_dark ? 0x32333Bu : 0xF4F5F8u);
+        var plate = new QuotaBrowPlate
         {
-            if (!first) text.Inlines.Add(new Run { Text = " · ", Foreground = label });
-            first = false;
-            text.Inlines.Add(new Run { Text = window.Label + " ", Foreground = label });
-            var value = new Run
+            ColumnSpacing = pixel ? 8 : 10,
+            Margin = margin ?? new Thickness(0, 8, 0, 0),
+            Padding = pixel ? new Thickness(6, 6, 6, 6) : new Thickness(9, 6, 9, 6),
+            CornerRadius = new CornerRadius(pixel ? 0 : 6),
+            Background = new SolidColorBrush(stripColor),
+        };
+        plate.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        plate.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var count = Math.Min(2, quota.Windows.Count);
+        var ink = Brand.Rgb(swatch);
+        var sig = new StringBuilder();
+        sig.Append(swatch.ToString(CultureInfo.InvariantCulture)).Append('|').Append(quota.Stale ? '1' : '0');
+        for (var i = 0; i < count; i++)
+        {
+            var window = quota.Windows[i];
+            var ratio = window.DisplayRatio;
+            sig.Append('|').Append(window.Label)
+                .Append(':').Append(window.Value)
+                .Append(':').Append(ratio is { } r && double.IsFinite(r)
+                    ? Math.Round(Math.Clamp(r, 0, 1), 3).ToString("0.000", CultureInfo.InvariantCulture)
+                    : "null")
+                .Append(':').Append(window.Warn ? '1' : '0')
+                .Append(':').Append(window.Used is null ? '1' : '0');
+
+            var cell = new Grid { ColumnSpacing = pixel ? 4 : 5 };
+            cell.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            cell.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            cell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var label = new TextBlock
+            {
+                Text = window.Label,
+                FontSize = 11,
+                Foreground = Res<Brush>("TextFillColorTertiaryBrush"),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            FrameworkElement battery;
+            if (pixel)
+            {
+                var px = new PixelBattery(10);
+                px.Set(ratio, ink, window.Warn, _dark, quota.Stale);
+                battery = px;
+            }
+            else
+            {
+                var cl = new ClassicBattery();
+                cl.Set(ratio, ink, window.Warn, _dark, quota.Stale);
+                battery = cl;
+            }
+            var value = new TextBlock
             {
                 Text = window.Value,
+                FontSize = 11,
                 Foreground = window.Warn ? Ink("Critical")
                     : Res<Brush>(quota.Stale || window.Used is null ? "TextFillColorTertiaryBrush" : "TextFillColorSecondaryBrush"),
+                FontWeight = window.Warn && !pixel ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
             };
-            if (window.Warn && !pixel) value.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
-            text.Inlines.Add(value);
+
+            Place(cell, label, 0, 0);
+            Place(cell, battery, 0, 1);
+            Place(cell, value, 0, 2);
+            Place(plate, cell, 0, i);
         }
-        if (quota.Stale && !pixel)
-        {
-            text.Inlines.Add(new Run { Text = " ", FontFamily = Icons, FontSize = 10, Foreground = label });
-        }
-        return text;
+
+        plate.Signature = sig.ToString();
+        return plate;
     }
 
     private static readonly FontFamily Icons = new("Segoe Fluent Icons,Segoe MDL2 Assets");
 
-    /// 全员卡的面板头：左边是汇总（有出错的用 Critical 色，有等你的用 Caution 色），右边是钉住的额度。
-    /// 放不下时汇总只留最紧急的一段，再放不下额度只留用得更多的窗口。
+    /// 全员卡的面板头：第一行左为跨角色汇总、右为钉住角色简称；第二行（有额度时）复用同款眉栏电池槽。
     private FrameworkElement PanelHead(Request request, HoverCardPanel panel, double width)
     {
         var rows = request.Sections.SelectMany(section => section.Card.TaskRows).ToList();
@@ -418,23 +482,41 @@ internal sealed partial class HoverCard
             else if (tally.Waiting > 0) text.Foreground = Ink("Caution");
             return Faced(text);
         }
-        var head = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 0, 0, 10) };
-        head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var left = Summary(false);
-        if (panel.Pinned is { } quota)
+        var row = new Grid
         {
-            var right = Faced(QuotaText(quota, quota.Windows, panel.PinnedName, request.Pixel));
+            ColumnSpacing = 8,
+            Width = width,
+            MaxWidth = width,
+            HorizontalAlignment = HorizontalAlignment.Left,
+        };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var left = Summary(false);
+        if (panel.Pinned is { Windows.Count: > 0 })
+        {
+            var right = Faced(Caption(panel.PinnedName, "TextFillColorTertiaryBrush"));
             if (Wide(left) + 8 + Wide(right) > width) left = Summary(true);
-            if (Wide(left) + 8 + Wide(right) > width && quota is { Windows.Count: > 1, Busiest: { } busiest })
-            {
-                right = Faced(QuotaText(quota, new[] { busiest }, panel.PinnedName, request.Pixel));
-            }
             right.HorizontalAlignment = HorizontalAlignment.Right;
-            Place(head, right, 0, 1);
+            right.VerticalAlignment = VerticalAlignment.Center;
+            Place(row, right, 0, 1);
         }
-        Place(head, left, 0, 0);
-        return head;
+        left.VerticalAlignment = VerticalAlignment.Center;
+        Place(row, left, 0, 0);
+
+        var container = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
+        container.Children.Add(row);
+        if (panel.Pinned is { Windows.Count: > 0 } pinned)
+        {
+            var pinnedSwatch = panel.PinnedSwatch != 0
+                ? panel.PinnedSwatch
+                : Brand.Readable(DrawerLooks.Swatch(DisplayProvider.Claude, request.Pixel ? CharacterTheme.Pixel : CharacterTheme.Classic), _dark);
+            var brow = QuotaBrow(pinned, pinnedSwatch, request.Pixel, new Thickness(0, 6, 0, 0));
+            brow.Width = width;
+            brow.MaxWidth = width;
+            brow.HorizontalAlignment = HorizontalAlignment.Left;
+            container.Children.Add(brow);
+        }
+        return container;
     }
 
     /// 留在卡上的 agent 警告：图标加二级墨色的文字，可以折行。不用红色，这不是任务出错。

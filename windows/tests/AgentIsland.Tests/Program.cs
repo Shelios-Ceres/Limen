@@ -246,6 +246,7 @@ public static class Program
                 ("RuntimeBoundaryTests", RuntimeBoundaryTests.RunAll, null),
                 ("MemoryAndIconTests", MemoryAndIconTests.RunAll, null),
                 ("ModelRoutingTests", ModelRoutingTests.RunAll, null),
+                ("QuotaBatteryTests", QuotaBatteryTests.RunAll, null),
             };
             foreach (var (name, run, windowsOnly) in suites)
             {

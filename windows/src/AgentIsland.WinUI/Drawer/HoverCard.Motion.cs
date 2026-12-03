@@ -310,7 +310,7 @@ internal sealed partial class HoverCard
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
         {
             var child = VisualTreeHelper.GetChild(root, i);
-            if (child is TextBlock or PhraseFlow) yield return (FrameworkElement)child;
+            if (child is TextBlock or PhraseFlow or QuotaBrowPlate) yield return (FrameworkElement)child;
             else foreach (var deeper in Texts(child)) yield return deeper;
         }
     }
@@ -318,6 +318,7 @@ internal sealed partial class HoverCard
     private static string Said(FrameworkElement text) => text switch
     {
         TextBlock block => block.Text,
+        QuotaBrowPlate brow => brow.Signature,
         _ => string.Join("\n", Texts(text).Select(Said)),
     };
 

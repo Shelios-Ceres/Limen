@@ -97,11 +97,20 @@ internal sealed partial class HoverCardPreview
 
     private static TokenTotals Totals(long today, long month) => new(DateTimeOffset.Now, today, today / 3, month, month / 3);
 
-    private static StatusQuota? ClaudeQuota(double fiveHours = 0.38) => StatusTaskRows.QuotaOf(new[]
+    private static StatusQuota? ClaudeQuota(double fiveHours = 0.38)
     {
-        new StatusMeter(L10n.Tr("5h"), $"{fiveHours * 100:0}%", fiveHours, fiveHours),
-        new StatusMeter(L10n.Tr("Week"), "61%", 0.61, 0.61),
-    }, stale: false);
+        var remaining = QuotaDisplayModeStore.Shared.ShowsRemaining;
+        StatusMeter Meter(string label, double used)
+        {
+            var shown = QuotaDisplayModeStore.DisplayValue(used, remaining) / 100.0;
+            return new StatusMeter(L10n.Tr(label), $"{Math.Round(shown * 100):0}%", shown, used);
+        }
+        return StatusTaskRows.QuotaOf(new[]
+        {
+            Meter("5h", fiveHours),
+            Meter("Week", 0.61),
+        }, stale: false);
+    }
 
     private static ScannedSession Conversation(string id, string title, ActivityState status, TriggerTool tool = TriggerTool.Claude) =>
         new(tool, id, @"C:\work\limen", title, ShotNow, status, null, null, SessionLaunchTarget.Cli);

@@ -78,9 +78,24 @@ public readonly record struct StatusTally(int Waiting, int Errors, int Running)
 /// 头部的紧凑额度：一个窗口的短标签和读数。Used 为 null 表示在等同步。
 public sealed record StatusQuotaWindow(string Label, string Value, double? Used)
 {
+    /// 展示用的填充比例（0–1）：剩余模式下为 1 - Used，已用模式下为 Used，等同步时为 null。
+    public double? Ratio { get; init; }
+
+    /// 电池条填充比例回退：优先取显式有限 Ratio，否则按当前口径从有限 Used 推导。
+    public double? DisplayRatio
+    {
+        get
+        {
+            if (Ratio is { } r && double.IsFinite(r)) return Math.Clamp(r, 0, 1);
+            if (Used is { } used && double.IsFinite(used))
+                return Math.Clamp(QuotaDisplayModeStore.DisplayValue(used, QuotaDisplayModeStore.Shared.ShowsRemaining) / 100.0, 0, 1);
+            return null;
+        }
+    }
+
     public string Text => $"{Label} {Value}";
-    /// Used 是 0–1 的比例（和 StatusMeter.Used 一样）。
-    public bool Warn => Used >= 0.9;
+    /// Used 是 0–1 的比例（和 StatusMeter.Used 一样），剩余 <= 10% 时告警。
+    public bool Warn => QuotaBatteryMath.IsCritical(Used);
 }
 
 /// 头部右侧的额度行，最多两个窗口。Stale：读数不是最新的（数字改用三级墨色）。
@@ -471,8 +486,16 @@ public static class StatusTaskRows
         var list = new List<StatusQuotaWindow>();
         foreach (var (label, meter) in windows)
         {
-            if (meter.Used is { } used) list.Add(new StatusQuotaWindow(label, meter.Value, used));
-            else if (meter.Resets is not null) list.Add(new StatusQuotaWindow(label, L10n.Tr("syncing"), null));
+            if (meter.Used is { } used && double.IsFinite(used))
+            {
+                var shownRatio = meter.Shown is { } r && double.IsFinite(r) ? Math.Clamp(r, 0, 1) : Math.Clamp(used, 0, 1);
+                var compact = $"{Math.Round(shownRatio * 100, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture)}%";
+                list.Add(new StatusQuotaWindow(label, compact, used) { Ratio = shownRatio });
+            }
+            else if (meter.Resets is not null)
+            {
+                list.Add(new StatusQuotaWindow(label, L10n.Tr("syncing"), null) { Ratio = null });
+            }
         }
         return list.Count == 0 ? null : new StatusQuota(list, stale);
     }

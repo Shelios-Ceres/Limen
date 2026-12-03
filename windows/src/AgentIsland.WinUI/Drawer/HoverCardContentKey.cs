@@ -4,10 +4,10 @@ using AgentIsland.Model;
 
 namespace AgentIsland.WinUI.Drawer;
 
-/// 全员卡的面板信息：钉在面板头右边的那家额度，和底部的合计 token。
-internal sealed record HoverCardPanel(StatusQuota? Pinned, string PinnedName, StatusTokens? Total);
+/// 全员卡的面板信息：钉在面板头下方眉栏的那家额度，和底部的合计 token。
+internal sealed record HoverCardPanel(StatusQuota? Pinned, string PinnedName, StatusTokens? Total, uint PinnedSwatch = 0);
 
-/// 卡上看得见的内容：变了才重建。不含时间，也不含额度条的比例和“N 分钟前更新”这类卡上已不显示的东西。
+/// 卡上看得见的内容：变了才重建。不含时间，也不含“N 分钟前更新”这类卡上已不显示的东西。
 internal static class HoverCardContentKey
 {
     public static string Create(IReadOnlyList<(StatusCard Card, uint Swatch)> sections, bool dark, bool pixel, double scale, HoverCardPanel? panel = null)
@@ -24,7 +24,15 @@ internal static class HoverCardContentKey
             if (quota is null) return;
             Add(quota.Stale);
             Add(quota.Windows.Count);
-            foreach (var window in quota.Windows) { Add(window.Label); Add(window.Value); Add(window.Used is null); Add(window.Warn); }
+            foreach (var window in quota.Windows)
+            {
+                var ratio = window.DisplayRatio;
+                Add(window.Label);
+                Add(window.Value);
+                Add(ratio is { } r ? Math.Round(r, 3) : -1);
+                Add(window.Used is null);
+                Add(window.Warn);
+            }
         }
         void Tokens(StatusTokens? tokens)
         {
@@ -51,6 +59,7 @@ internal static class HoverCardContentKey
         if (panel is not null)
         {
             Add(panel.PinnedName);
+            Add(panel.PinnedSwatch);
             Quota(panel.Pinned);
             Tokens(panel.Total);
         }

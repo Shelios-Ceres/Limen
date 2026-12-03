@@ -114,7 +114,8 @@ internal sealed partial class DrawerWindow
             ? StatusTaskRows.Quota(DisplayProvider.Claude)
             : null;
         var total = StatusTaskRows.Total(_bots.Select(b => StatusTaskRows.Totals(b.Provider)), TokenCountModeStore.Shared.Mode, DateTimeOffset.Now);
-        return new HoverCardPanel(pinned, ProviderIdentity.DisplayName(DisplayProvider.Claude), total);
+        var pinnedSwatch = Brand.Readable(DrawerLooks.Swatch(DisplayProvider.Claude, _theme), Brand.IsDark());
+        return new HoverCardPanel(pinned, ProviderIdentity.DisplayName(DisplayProvider.Claude), total, pinnedSwatch);
     }
 
     private void ShowCard()

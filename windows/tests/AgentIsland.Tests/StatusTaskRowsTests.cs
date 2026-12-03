@@ -522,7 +522,9 @@ public static class StatusTaskRowsTests
                 new StatusMeter(L10n.Tr("5h"), "38%", 0.38, 0.38),
                 new StatusMeter(L10n.Tr("Week"), "剩 39%", 0.39, 0.61),
             }, stale: false);
-            Expect(zh?.Text, "5h 38% · 周 剩 39%");
+            Expect(zh?.Text, "5h 38% · 周 39%");
+            Expect(zh!.Windows[1].Ratio, 0.39);
+            Expect(zh.Windows[1].Used, 0.61);
         }
         finally { L10n.Current = L10n.Language.English; }
     }
