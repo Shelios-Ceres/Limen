@@ -249,7 +249,7 @@ public static class RoutedActivity
         foreach (var row in taskRows)
         {
             if (!row.IsMain) continue;
-            if (row.SourceBadge is not null) hasCrossHostMain = true;
+            if (row.IsCrossHost || row.SourceBadge is not null) hasCrossHostMain = true;
             else hasNativeMain = true;
         }
         // Uninstalled native hosts never show native quota/login/token noise under ByModel

@@ -520,8 +520,17 @@ public static class AntigravityErrorTests
             };
             var byModelRows = StatusTaskRows.Build(new[] { claudeErr }, claudePhases, Now, pixel: false,
                 targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
-            Expect(byModelRows.Count == 1 && byModelRows[0].State == StatusTaskState.Error && byModelRows[0].SourceBadge == "via AGY",
-                $"ByModel Claude card shows Error row with via AGY badge (state={byModelRows[0].State}, badge={byModelRows[0].SourceBadge})");
+            Expect(byModelRows.Count == 2
+                && byModelRows[0].Kind == StatusRowKind.HostGroupHeader
+                && byModelRows[0].Id == "host:antigravity"
+                && byModelRows[0].Name == "Antigravity"
+                && byModelRows[1].Kind == StatusRowKind.Task
+                && byModelRows[1].State == StatusTaskState.Error
+                && byModelRows[1].SourceBadge is null
+                && byModelRows[1].IsCrossHost,
+                $"ByModel Claude card shows Antigravity host header + Error row without inline badge (count={byModelRows.Count})");
+            Expect(StatusTaskRows.Tally(byModelRows) == new StatusTally(0, 1, 0),
+                "HostGroupHeader does not skew Tally error count");
 
             // 抑制未安装原生 Claude 的噪声
             var noisyClaudeCard = new StatusCard(
@@ -534,8 +543,8 @@ public static class AntigravityErrorTests
                 Warnings = new[] { "Sign in to Claude Code" },
             };
             var sanitized = RoutedActivity.SanitizeCardForRouting(noisyClaudeCard, PetRoutingMode.ByModel, nativeDetected: false);
-            Expect(sanitized.Warnings.Count == 0 && sanitized.Note.Count == 0 && sanitized.Tokens is null && sanitized.TaskRows.Count == 1,
-                "uninstalled native Claude card suppresses noise while keeping routed AGY error row");
+            Expect(sanitized.Warnings.Count == 0 && sanitized.Note.Count == 0 && sanitized.Tokens is null && sanitized.TaskRows.Count == 2,
+                "uninstalled native Claude card suppresses noise while keeping grouped AGY header + error row");
 
             // ByHost：回 Hagemi 且无 via AGY
             var byHostRows = StatusTaskRows.Build(new[] { claudeErr }, claudePhases, Now, pixel: false,

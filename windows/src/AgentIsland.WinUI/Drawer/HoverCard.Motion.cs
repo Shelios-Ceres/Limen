@@ -241,11 +241,18 @@ internal sealed partial class HoverCard
             for (var i = 0; i < olds.Count; i++)
             {
                 var (old, fresh) = (olds[i].Text, news[i]);
+                if (old.GetType() != fresh.GetType()
+                    || !Equals(old.Tag, fresh.Tag)
+                    || (Equals(old.Tag, HostHeaderTag) && Said(old) != Said(fresh)))
+                {
+                    whole = true;
+                    break;
+                }
                 if (Said(old) == Said(fresh)) continue;
                 swaps.Add((old, fresh, olds[i].Slot, fresh.DesiredSize.Height, fresh.Margin));
             }
             // A change in height the changed texts don't account for is a new layout.
-            whole = Math.Abs(swaps.Sum(swap => swap.To - swap.From) - (height1 - height)) > 1;
+            if (!whole) whole = Math.Abs(swaps.Sum(swap => swap.To - swap.From) - (height1 - height)) > 1;
         }
         if (whole) _card.Opacity = 0;
         else

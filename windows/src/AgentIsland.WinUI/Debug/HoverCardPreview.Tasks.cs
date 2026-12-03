@@ -50,6 +50,7 @@ internal sealed partial class HoverCardPreview
                 new[] { (ManyConversations(), Swatches[0]), (AllCodex(), Swatches[1]), (IdleKimi(), Swatches[2]) }, 1, panel);
             await Shot(File("1.4-error"), new[] { (Failing(), Swatches[0]) }, 0, null);
             await Shot(File("1.6-single-scrollable"), new[] { (ScrollableMany(), Swatches[0]) }, 0, null);
+            await Shot(File("1.7-single-host-grouped"), new[] { (CrossHostGrouped(), Swatches[0]) }, 0, null);
             DebugTrace.Write("task shots saved in " + directory);
         }
         catch (Exception error)
@@ -130,12 +131,14 @@ internal sealed partial class HoverCardPreview
     private static readonly SessionMetrics SampleMetrics = new(92, 41.4, 5, ShotNow);
 
     private static IReadOnlyList<StatusTaskRow> Rows(bool pixel, IEnumerable<(ScannedSession Session, AgentPhase Phase, string? Detail)> sessions,
-        SessionMetrics? metrics = null)
+        SessionMetrics? metrics = null,
+        DisplayProvider? targetCharacter = null,
+        PetRoutingMode routingMode = PetRoutingMode.ByHost)
     {
         var list = sessions.ToList();
         var phases = list.ToDictionary(s => s.Session.Id, s => new PhaseReading(s.Phase, s.Detail, ShotNow));
         var each = list.ToDictionary(s => s.Session.Id, _ => metrics ?? SampleMetrics);
-        return StatusTaskRows.Build(list.Select(s => s.Session), phases, ShotNow, pixel, each);
+        return StatusTaskRows.Build(list.Select(s => s.Session), phases, ShotNow, pixel, each, targetCharacter, routingMode);
     }
 
     private StatusCard Card(DisplayProvider provider, string name, string? plan, IReadOnlyList<StatusTaskRow> rows, StatusQuota? quota, long today, long month) =>
@@ -256,5 +259,31 @@ internal sealed partial class HoverCardPreview
         return Card(DisplayProvider.Claude, "Claude", "MAX",
             Rows(_pixel, new[] { (session, AgentPhase.NetworkTrouble, (string?)L10n.TrFormat("Reconnecting · attempt {0} of {1}", 3, 10)) }),
             ClaudeQuota(0.92), 1_200_000, 38_400_000);
+    }
+
+    /// 阶段 2 跨宿主自适应分组样例：Claude 卡下同时运行 Antigravity（含错误置顶）与原生 Claude，
+    /// 由宿主组头清晰分界，去行内 via 微标将宽度还给长中文标题。
+    private StatusCard CrossHostGrouped()
+    {
+        var agyErr = Conversation("agy-err", "排查 Antigravity 401 鉴权刷新异常", ActivityState.NeedsYou, TriggerTool.Antigravity) with
+        {
+            Model = "claude-opus-4-6",
+            TurnFailed = true,
+        };
+        var nativeWork = Conversation("cl-work", "重构 HoverCard 宿主自适应分组视觉层次", ActivityState.Working, TriggerTool.Claude) with
+        {
+            Model = "claude-sonnet-4-6",
+            Children = new[] { Sub("cl-sub", "核对 Pixel 2-DIP 偶网格间距", TaskNodeState.Running, 45, AgentPhase.Reading) },
+        };
+        return Card(DisplayProvider.Claude, "Claude", "MAX",
+            Rows(_pixel,
+                new[]
+                {
+                    (agyErr, AgentPhase.Failed, (string?)null),
+                    (nativeWork, AgentPhase.Writing, (string?)"Edit"),
+                },
+                targetCharacter: DisplayProvider.Claude,
+                routingMode: PetRoutingMode.ByModel),
+            ClaudeQuota(), 1_200_000, 38_400_000);
     }
 }

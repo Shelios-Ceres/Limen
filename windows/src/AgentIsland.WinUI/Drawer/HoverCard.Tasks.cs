@@ -19,6 +19,9 @@ internal sealed partial class HoverCard
     // 标记列宽，也是每一层的缩进。
     private const double Mark = 12;
 
+    // 宿主分组小标题的 Tag：供 Classic M4 Refresh 识别组头结构变化或宿主重排，强制回退整卡 cross-fade 避免错位纵切。
+    private const string HostHeaderTag = "host-group-header";
+
     private bool _reduced;
     // Classic 在跑的圆点（透明度循环），Pixel 在跑的方块（全卡共用一个计时器步进），Pixel 刚进入等你的空框（闪两次）。
     private readonly List<Visual> _pulses = new();
@@ -33,9 +36,14 @@ internal sealed partial class HoverCard
         for (var i = 0; i < rows.Count; i++)
         {
             var row = rows[i];
-            var top = i == 0 ? 0 : row.IsMain || row.Kind == StatusRowKind.MoreConversations ? 8 : 2;
+            var prevIsGroupHeader = i > 0 && rows[i - 1].Kind == StatusRowKind.HostGroupHeader;
+            var top = i == 0 ? 0
+                : row.Kind == StatusRowKind.HostGroupHeader ? 8
+                : prevIsGroupHeader ? (pixel ? PixelPlate.Cell * 2 : 4)
+                : row.IsMain || row.Kind == StatusRowKind.MoreConversations ? 8 : 2;
             FrameworkElement line = row.Kind switch
             {
+                StatusRowKind.HostGroupHeader => HostGroupHeaderRow(row, pixel),
                 StatusRowKind.Task when row.IsMain => MainRow(row, width, pixel, states),
                 StatusRowKind.Task => SubRow(row, pixel, states),
                 _ => Caption(row.Name, "TextFillColorTertiaryBrush"),
@@ -45,6 +53,21 @@ internal sealed partial class HoverCard
         }
         return list;
     }
+
+    /// 宿主分组小标题（ByModel 多宿主或纯跨宿主自适应分组）：三级墨色、单行截断、克制不抢主标题视觉权重；
+    /// Pixel 模式经 ApplyPixelFace 统一缩放，Classic 保持 11pt SemiBold 轻巧层次。
+    private static TextBlock HostGroupHeaderRow(StatusTaskRow row, bool pixel) => new()
+    {
+        Text = row.Name,
+        Tag = HostHeaderTag,
+        FontSize = 11,
+        FontWeight = pixel ? Microsoft.UI.Text.FontWeights.Normal : Microsoft.UI.Text.FontWeights.SemiBold,
+        CharacterSpacing = pixel ? 0 : 20,
+        Foreground = Res<Brush>("TextFillColorTertiaryBrush"),
+        TextWrapping = TextWrapping.NoWrap,
+        TextTrimming = TextTrimming.CharacterEllipsis,
+        MaxLines = 1,
+    };
 
     /// 主对话：第一行是标记和任务名（最醒目），第二行是在做什么。
     private FrameworkElement MainRow(StatusTaskRow row, double width, bool pixel, Dictionary<string, StatusTaskState> states)

@@ -248,6 +248,7 @@ public static class Program
                 ("ModelRoutingTests", ModelRoutingTests.RunAll, null),
                 ("QuotaBatteryTests", QuotaBatteryTests.RunAll, null),
                 ("ModelFirstStage1Tests", ModelFirstStage1Tests.RunAll, null),
+                ("ModelFirstStage2Tests", ModelFirstStage2Tests.RunAll, null),
             };
             foreach (var (name, run, windowsOnly) in suites)
             {

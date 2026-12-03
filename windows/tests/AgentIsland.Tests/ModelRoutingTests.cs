@@ -464,14 +464,18 @@ public static class ModelRoutingTests
         Expect(agyActivity.Phase == AgentPhase.Thinking && agyActivity.Running == 1,
             $"AGY bucket keeps only its own Gemini session (phase={agyActivity.Phase}, running={agyActivity.Running})");
 
-        // 4. 任务树全量合并（两个跨宿主主对话 + 各自子任务）
+        // 4. 任务树全量合并（两个跨宿主主对话 + 各自子任务 + 阶段 2 宿主自适应分组头、去行内 via 微标）
         var claudeBucket = new[] { agySession, codexSession };
         var rows = StatusTaskRows.Build(claudeBucket, new Dictionary<string, PhaseReading>(), now, pixel: false,
             metrics: null, targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+        Expect(rows.Count(r => r.Kind == StatusRowKind.HostGroupHeader) == 2, "multi-host Claude card emits two HostGroupHeader rows");
+        Expect(rows.Any(r => r.Kind == StatusRowKind.HostGroupHeader && r.Id == "host:antigravity" && r.Name == "Antigravity"), "Antigravity group header emitted");
+        Expect(rows.Any(r => r.Kind == StatusRowKind.HostGroupHeader && r.Id == "host:codex" && r.Name == "Codex"), "Codex group header emitted");
         Expect(rows.Count(r => r.IsMain) == 2, "both cross-host conversations appear under Claude card");
         Expect(rows.Count(r => r.Depth == 1) == 2, "both conversations keep their subtasks intact");
-        Expect(rows.Any(r => r.Id == agySession.Id && r.SourceBadge == "via AGY"), "AGY row carries via AGY badge");
-        Expect(rows.Any(r => r.Id == codexSession.Id && r.SourceBadge == "via Codex"), "Codex row carries via Codex badge");
+        Expect(rows.All(r => r.SourceBadge is null), "stage 2 removes inline SourceBadge when grouped by host");
+        Expect(rows.Single(r => r.Id == agySession.Id).IsCrossHost, "AGY row tracks IsCrossHost");
+        Expect(rows.Single(r => r.Id == codexSession.Id).IsCrossHost, "Codex row tracks IsCrossHost");
 
         Console.WriteLine("PASS multi-host aggregation: true host classification, priority selection, top-level running count, and merged trees");
     }
@@ -492,16 +496,18 @@ public static class ModelRoutingTests
             Model = "claude-opus-4-6",
         };
 
-        // 1. ByModel 微标生成 vs ByHost 隐藏 + Key 变化检测
+        // 1. ByModel 宿主自适应分组（去行内 via 微标）vs ByHost 平铺 + Key 变化检测
         var modelRows = StatusTaskRows.Build(new[] { agyClaude, nativeClaude }, new Dictionary<string, PhaseReading>(), now,
             pixel: false, metrics: null, targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
         var hostRows = StatusTaskRows.Build(new[] { agyClaude, nativeClaude }, new Dictionary<string, PhaseReading>(), now,
             pixel: false, metrics: null, targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByHost);
 
-        Expect(modelRows.Single(r => r.Id == agyClaude.Id).SourceBadge == "via AGY", "ByModel tags cross-host row with via AGY");
-        Expect(modelRows.Single(r => r.Id == nativeClaude.Id).SourceBadge is null, "ByModel leaves native-host row badge null");
-        Expect(hostRows.All(r => r.SourceBadge is null), "ByHost hides all SourceBadge values");
-        Expect(StatusTaskRows.Key(modelRows) != StatusTaskRows.Key(hostRows), "StatusTaskRows.Key incorporates SourceBadge");
+        Expect(modelRows.Count(r => r.Kind == StatusRowKind.HostGroupHeader) == 2, "ByModel groups multi-host Claude card into two host headers");
+        Expect(modelRows.All(r => r.SourceBadge is null), "ByModel grouped rows omit inline SourceBadge");
+        Expect(modelRows.Single(r => r.Id == agyClaude.Id).IsCrossHost, "ByModel marks cross-host AGY row as IsCrossHost");
+        Expect(!modelRows.Single(r => r.Id == nativeClaude.Id).IsCrossHost, "ByModel marks native Claude row as non-cross-host");
+        Expect(hostRows.All(r => r.Kind != StatusRowKind.HostGroupHeader && r.SourceBadge is null), "ByHost stays flat with no group headers or badges");
+        Expect(StatusTaskRows.Key(modelRows) != StatusTaskRows.Key(hostRows), "StatusTaskRows.Key incorporates HostGroupHeader rows");
 
         // 2. 纯跨宿主路由卡抑制未安装/无效额度原生宿主的报错、过期与登录提示
         var crossHostOnlyRows = StatusTaskRows.Build(new[] { agyClaude }, new Dictionary<string, PhaseReading>(), now,
@@ -562,7 +568,7 @@ public static class ModelRoutingTests
             "Antigravity 3P bucket never leaks into Claude card meters");
         Expect(agyMeters.All(m => !string.IsNullOrEmpty(m.Label)), "Antigravity meters remain isolated to Antigravity");
 
-        Console.WriteLine("PASS hover card: via <Host> badge, ByHost hiding, cross-host noise suppression, and quota isolation");
+        Console.WriteLine("PASS hover card: host group headers, ByHost hiding, cross-host noise suppression, and quota isolation");
     }
 
     private static void SpeechGuardDedupAndOldHostReconcile()

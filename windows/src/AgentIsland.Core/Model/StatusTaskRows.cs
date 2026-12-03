@@ -24,10 +24,12 @@ public enum StatusRowKind
     MoreSubtasks,
     /// 主对话超过上限：“+2 个对话”。
     MoreConversations,
+    /// ByModel 多宿主或纯跨宿主自适应分组的宿主组头（如 "Antigravity"、"Claude"、"Cursor"）。
+    HostGroupHeader,
 }
 
 /// 悬浮卡任务列表里的一行。Depth 0 是主对话（占两行：名字，和 Activity），1、2 是子任务
-/// （名字和右侧的短状态词 Word）。折叠行只有 Name。
+/// （名字和右侧的短状态词 Word）。折叠行和宿主组头只有 Name。
 public sealed record StatusTaskRow(string Id, StatusRowKind Kind, int Depth, string Name, StatusTaskState State, string Word)
 {
     /// 主对话第二行的完整说法；放不下时界面改用 Word（短词）。
@@ -44,8 +46,12 @@ public sealed record StatusTaskRow(string Id, StatusRowKind Kind, int Depth, str
     /// “+N 个对话”这一行：被收起的对话里有几个在等你、出错、在跑，面板头的汇总要算上它们。
     public StatusTally Hidden { get; init; }
 
-    /// 跨宿主路由来源微标（例如 "via AGY"）；同宿主或 ByHost 模式为 null。
+    /// 行内跨宿主来源微标（阶段 2 起由宿主分组头取代，分组启用或原生平铺时均为 null）。
     public string? SourceBadge { get; init; }
+
+    /// ByModel 下该主对话是否来自非当前卡片原生直属的宿主（保留真实宿主判断，Cursor 对 Grok 视为跨宿主）。
+    /// 供跨宿主噪声抑制在去行内 SourceBadge 后依然准确识别纯跨宿主任务。
+    public bool IsCrossHost { get; init; }
 }
 
 /// 缓存率和速度，已经按 §4.3 判断过能显示的部分：CachePercent 是向下取整的 0–100，Speed 是写好的 tok/s
@@ -260,7 +266,42 @@ public static class StatusTaskRows
             .ThenBy(tree => tree.Main.Session.Id, StringComparer.Ordinal)
             .ToList();
         var rows = new List<StatusTaskRow>();
-        foreach (var tree in shown) rows.AddRange(tree.Rows());
+        if (shown.Count == 0) return rows;
+
+        // ByModel 下按宿主自适应分组：
+        // - 多宿主并存，或单一宿主但非卡片原生直属宿主（例如 Claude 卡仅 AGY、DeepSeek 卡仅 Kimi、Grok 卡仅 Cursor）→ 启用宿主分组头并去除行内 SourceBadge；
+        // - 单一原生直属宿主（如 Gemini 仅 AGY、GPT 仅 Codex）或 ByHost 模式 → 极简平铺，无组头、无 SourceBadge。
+        var distinctHosts = shown.Select(tree => tree.Host).Distinct().ToList();
+        var groupByHost = routingMode == PetRoutingMode.ByModel
+            && (distinctHosts.Count >= 2
+                || (canonicalTarget is { } target && distinctHosts[0] != target));
+        if (!groupByHost)
+        {
+            foreach (var tree in shown) rows.AddRange(tree.Rows());
+            return rows;
+        }
+
+        // 跨组排序（防埋没铁律）：
+        // 组内最紧急任务优先级升序 -> 组内紧急任务数降序 -> 组内活跃任务数降序 -> 原生直属宿主优先 -> 宿主枚举稳定序；
+        // 组内保持原有 (tree.Rank, Session.Id) 稳定顺序。
+        var groups = shown
+            .GroupBy(tree => tree.Host)
+            .OrderBy(group => group.Min(tree => tree.Rank))
+            .ThenByDescending(group => group.Count(tree => tree.Rank <= 1))
+            .ThenByDescending(group => group.Count(tree => tree.Rank <= 2))
+            .ThenByDescending(group => canonicalTarget is { } t && group.Key == t)
+            .ThenBy(group => (int)group.Key);
+        foreach (var group in groups)
+        {
+            rows.Add(new StatusTaskRow(
+                "host:" + group.Key.RawValue(),
+                StatusRowKind.HostGroupHeader,
+                0,
+                ProviderIdentity.HostDisplayName(group.Key),
+                StatusTaskState.Running,
+                ""));
+            foreach (var tree in group) rows.AddRange(tree.Rows());
+        }
         return rows;
     }
 
@@ -314,7 +355,7 @@ public static class StatusTaskRows
         ScannedSession session, PhaseReading? reading, DateTimeOffset now,
         DisplayProvider? targetCharacter, PetRoutingMode routingMode)
     {
-        var badge = SourceBadgeFor(session, targetCharacter, routingMode);
+        var isCrossHost = IsCrossHostFor(session, targetCharacter, routingMode);
         var prompt = session.PendingPrompt ?? reading;
         var phase = AgentPhases.Combine(session.Status, prompt, session.TurnFailed);
         var ended = now - session.Modified > EndedShownFor;
@@ -325,19 +366,19 @@ public static class StatusTaskRows
                 state = StatusTaskState.NeedsYou;
                 break;
             case AgentPhase.Failed or AgentPhase.AuthRequired:
-                if (ended) return session.UnreadMail.Count > 0 ? Mail(session, badge) : null;
+                if (ended) return session.UnreadMail.Count > 0 ? Mail(session, isCrossHost) : null;
                 state = StatusTaskState.Error;
                 break;
             case AgentPhase.NetworkTrouble:
-                if (session.TurnEnded && ended) return session.UnreadMail.Count > 0 ? Mail(session, badge) : null;
+                if (session.TurnEnded && ended) return session.UnreadMail.Count > 0 ? Mail(session, isCrossHost) : null;
                 state = StatusTaskState.Error;
                 break;
             case AgentPhase.Finished:
-                if (ended) return session.UnreadMail.Count > 0 ? Mail(session, badge) : null;
+                if (ended) return session.UnreadMail.Count > 0 ? Mail(session, isCrossHost) : null;
                 state = StatusTaskState.NeedsYou;
                 break;
             case AgentPhase.Idle:
-                return session.UnreadMail.Count > 0 ? Mail(session, badge) : null;
+                return session.UnreadMail.Count > 0 ? Mail(session, isCrossHost) : null;
             default:
                 state = StatusTaskState.Running;
                 break;
@@ -352,25 +393,25 @@ public static class StatusTaskRows
         {
             Activity = Full(phase),
             Object = string.IsNullOrWhiteSpace(detail) ? null : detail,
-            SourceBadge = badge,
+            SourceBadge = null,
+            IsCrossHost = isCrossHost,
         });
     }
 
-    private static string? SourceBadgeFor(ScannedSession session, DisplayProvider? targetCharacter, PetRoutingMode routingMode) =>
+    private static bool IsCrossHostFor(ScannedSession session, DisplayProvider? targetCharacter, PetRoutingMode routingMode) =>
         routingMode == PetRoutingMode.ByModel
         && targetCharacter is { } target
-        && session.Tool.ToDisplayProvider().Character() != target
-            ? ModelFamilyRouter.HostBadge(session.Tool)
-            : null;
+        && session.Tool.ToDisplayProvider() != target;
 
-    private static MainTask Mail(ScannedSession session, string? badge)
+    private static MainTask Mail(ScannedSession session, bool isCrossHost)
     {
         var count = session.UnreadMail.Count;
         return new MainTask(session, new StatusTaskRow(session.Id, StatusRowKind.Task, 0, MainName(session.Label), StatusTaskState.NeedsYou,
             L10n.Tr("Mail (short)"))
         {
             Activity = count > 1 ? L10n.TrFormat("{0} new messages", count) : L10n.Tr("New mail"),
-            SourceBadge = badge,
+            SourceBadge = null,
+            IsCrossHost = isCrossHost,
         });
     }
 
@@ -481,6 +522,9 @@ public static class StatusTaskRows
     private sealed class Tree(MainTask main, List<Node> kids)
     {
         public MainTask Main => main;
+
+        /// 真实宿主（保留 Cursor 不折叠为 Grok，便于在 Grok 卡下识别为独立/跨宿主组）。
+        public DisplayProvider Host => main.Session.Tool.ToDisplayProvider();
 
         /// 这个对话连同子任务里最紧急的状态。
         public int Rank => kids.Select(kid => kid.EffectiveRank).Append(StatusTaskRows.Rank(main.Row.State)).Min();
