@@ -129,6 +129,44 @@ public static class KimiLogReader
         return models;
     }
 
+    /// Maps every [models."<id>"] table to its underlying model id (or normalized
+    /// provider family hint when no model field is set or its model id is opaque)
+    /// for model-family routing. Only reads [models.*] entries; [providers] tables
+    /// and API keys are never touched.
+    internal static Dictionary<string, string> RoutedModels(string config)
+    {
+        var models = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (id, entry) in ReadModelTables(config))
+        {
+            var providerHint = entry.Provider is { Length: > 0 } provider
+                && !provider.Equals(OwnProvider, StringComparison.OrdinalIgnoreCase)
+                ? NormalizeProviderHint(provider)
+                : null;
+            if (entry.Model is { Length: > 0 } model)
+            {
+                models[id] = ModelFamilyRouter.FamilyOf(model) is not null || providerHint is null
+                    ? model
+                    : providerHint;
+            }
+            else if (providerHint is not null)
+            {
+                models[id] = providerHint;
+            }
+        }
+        return models;
+    }
+
+    private static string NormalizeProviderHint(string provider) => provider.Trim().ToLowerInvariant() switch
+    {
+        "anthropic" or "claude" => "claude",
+        "openai" or "codex" => "gpt",
+        "google" or "google-genai" or "gemini" or "vertex" => "gemini",
+        "xai" or "x.ai" or "grok" => "grok",
+        "deepseek" => "deepseek",
+        "moonshot" or "kimi" => "kimi",
+        _ => provider.Trim(),
+    };
+
     private static IReadOnlyDictionary<string, string> ProviderModels()
     {
         try

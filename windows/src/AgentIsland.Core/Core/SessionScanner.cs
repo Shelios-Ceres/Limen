@@ -303,6 +303,34 @@ public static partial class SessionScanner
         && ReadTurn(path, turnState, p => TailLines(p), widen).Turn.Trouble != TurnTrouble.None;
 
     private static readonly ScanCache<(long Ticks, long Size, SessionTurnStatus Turn, DateTimeOffset Modified)> TurnCache = new();
+    private static readonly ScanCache<string> SessionModels = new();
+
+    /// Remembers the latest valid model id observed for a session so a large
+    /// tool output pushing the last model record out of the tail window never
+    /// snaps the session back to its host character.
+    internal static string? RememberSessionModel(string cacheKey, string? extracted)
+    {
+        var clean = extracted?.Trim();
+        if (!string.IsNullOrEmpty(clean) && !ModelFamilyRouter.IsSynthetic(clean))
+        {
+            SessionModels.Set(cacheKey, clean);
+            return clean;
+        }
+        return SessionModels.TryGet(cacheKey, out var cached) ? cached : null;
+    }
+
+    /// Reads the cached turn's model id (zero extra IO after SessionState) and
+    /// falls back to the session-level model cache when the tail window has none.
+    internal static string? SessionModel(
+        string? path,
+        Func<IReadOnlyList<string>, SessionTurnStatus> turnState,
+        Func<string, List<string>>? tail = null,
+        bool widen = false)
+    {
+        if (string.IsNullOrEmpty(path)) return null;
+        var (turn, _) = ReadTurn(path, turnState, tail ?? (p => TailLines(p)), widen);
+        return RememberSessionModel(ColdKey(path), turn.Model);
+    }
 
     /// The expensive half of SessionState — the tail read plus the JSON turn
     /// parse — depends only on file CONTENT, so it is cached on a (mtime, size)
@@ -359,6 +387,7 @@ public static partial class SessionScanner
     internal static void ClearTurnCache()
     {
         TurnCache.Clear();
+        SessionModels.Clear();
         CodexMetas.Clear();
         TranscriptCwds.Clear();
         DesktopSessions.Clear();
@@ -371,6 +400,7 @@ public static partial class SessionScanner
         AntigravityHistories.Clear();
         GrokTitles.Clear();
         _codexTitles = new("", new());
+        _kimiRoutedModels = new("", new());
         ClearTaskCaches();
     }
 

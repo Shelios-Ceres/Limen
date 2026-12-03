@@ -122,8 +122,9 @@ internal sealed partial class DrawerWindow
         PointInt32? at = keepOpen
             ? new PointInt32(scene.Left + (int)(bot.Bounds.X * scene.Scale), scene.Top + (int)(bot.Bounds.Bottom * scene.Scale))
             : null;
+        var requested = PlannedRequestedVisibility();
         _ = DrawerMenu.ShowAsync(bot.Provider,
-            _bots.Select(b => (b.Provider, ProviderVisibilityStore.Shared.IsShown(b.Provider))).ToList(),
+            _bots.Select(b => (b.Provider, requested[b.Provider])).ToList(),
             keepOpen, at, scene.Scale);
     }
 

@@ -116,3 +116,36 @@ public sealed class SpeechQueue
         _queued.Clear();
     }
 }
+
+/// Cross-character deduplication guard for session speech events.
+/// Prevents the same SessionEvent.Key from speaking twice if a first turn initially
+/// fires on the host character (model not yet flushed to disk) and seconds later
+/// re-routes onto the model-family character.
+public sealed class SpeechRoutingGuard
+{
+    private const int Limit = 4000;
+    private readonly HashSet<string> _claimed = new(StringComparer.Ordinal);
+
+    /// Claims an event key globally across all bots; false when already claimed.
+    public bool TryClaim(string key) => !string.IsNullOrEmpty(key) && _claimed.Add(key);
+
+    /// Routes and enqueues an event onto its target character's SpeechQueue while
+    /// enforcing global event-key deduplication across characters.
+    public bool TryEnqueue(
+        SessionEvent item,
+        PetRoutingMode mode,
+        Func<DisplayProvider, SpeechQueue?> queueOf)
+    {
+        var character = ModelFamilyRouter.Route(item.Tool, item.Model, mode);
+        if (queueOf(character) is not { } queue) return false;
+        if (!TryClaim(item.Key)) return false;
+        return queue.Add(item);
+    }
+
+    /// Keeps memory bounded once claimed keys exceed Limit by retaining only active waiting keys.
+    public void Prune(IReadOnlySet<string> activeWaitingKeys)
+    {
+        if (_claimed.Count <= Limit) return;
+        _claimed.RemoveWhere(key => !activeWaitingKeys.Contains(key));
+    }
+}

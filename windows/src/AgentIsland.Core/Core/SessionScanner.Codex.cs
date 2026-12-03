@@ -60,6 +60,7 @@ public static partial class SessionScanner
             {
                 TurnEnded = state.TurnEnded,
                 TurnFailed = EndedInError(path, state.Status, SessionTurnState.Codex),
+                Model = SessionModel(path, SessionTurnState.Codex),
             });
             if (output.Count >= MonitoringCodexLimit) break;
         }

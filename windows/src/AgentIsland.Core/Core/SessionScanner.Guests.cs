@@ -37,7 +37,11 @@ public static partial class SessionScanner
                     state.Status,
                     transcript,
                     state.TurnKey,
-                    SessionLaunchTarget.Cli) { TurnEnded = state.TurnEnded });
+                    SessionLaunchTarget.Cli)
+                {
+                    TurnEnded = state.TurnEnded,
+                    Model = SessionModel(transcript, SessionTurnState.Grok),
+                });
             }
         }
         return output;
@@ -104,6 +108,7 @@ public static partial class SessionScanner
                     TurnEnded = state.TurnEnded,
                     UnreadMail = KimiUnreadMail(name),
                     DesktopHosted = prefix == "conv-",
+                    Model = ResolveKimiModel(SessionModel(wire, SessionTurnState.Kimi)),
                 };
                 // An approval or a question the log shows still open: the session waits on the user.
                 if (state.Status == ActivityState.Working && KimiInteractions.Pending(TailLines(wire)) is { } wait)
@@ -184,10 +189,52 @@ public static partial class SessionScanner
                     tail: path => ZstdLog.TailLines(path));
                 output.Add(new ScannedSession(
                     TriggerTool.DeepSeek, sid, cwd, Fallback(cwd, sid),
-                    state.Modified, state.Status, log, state.TurnKey, SessionLaunchTarget.Cli) { TurnEnded = state.TurnEnded });
+                    state.Modified, state.Status, log, state.TurnKey, SessionLaunchTarget.Cli)
+                {
+                    TurnEnded = state.TurnEnded,
+                    Model = SessionModel(log, SessionTurnState.DeepSeek, tail: path => ZstdLog.TailLines(path)),
+                });
             }
         }
         return output;
+    }
+
+    private sealed record KimiModelMap(string Stamp, Dictionary<string, string> Models);
+
+    private static KimiModelMap _kimiRoutedModels = new("", new(StringComparer.OrdinalIgnoreCase));
+
+    /// Resolves a Kimi usage.record model id through ~/.kimi-code/config.toml
+    /// [models."<id>"] tables (without ever reading [providers]) so custom aliases
+    /// route to the real underlying model family while preserving k3d1* / k2* ids.
+    internal static string? ResolveKimiModel(string? rawModel, IReadOnlyDictionary<string, string>? overrides = null)
+    {
+        if (string.IsNullOrWhiteSpace(rawModel)) return null;
+        var clean = rawModel.Trim();
+        var map = overrides ?? KimiRoutedModels();
+        if (map.TryGetValue(clean, out var mapped) && !string.IsNullOrWhiteSpace(mapped))
+            return mapped.Trim();
+        return clean;
+    }
+
+    private static Dictionary<string, string> KimiRoutedModels()
+    {
+        var path = Path.Combine(IslandPaths.KimiHome, "config.toml");
+        var stamp = FileStamp(path);
+        if (stamp.Length == 0) return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var cached = _kimiRoutedModels;
+        if (cached.Stamp == stamp) return cached.Models;
+        try
+        {
+            using var stream = SharedFile.Open(path);
+            using var reader = new StreamReader(stream, System.Text.Encoding.UTF8);
+            var parsed = Cost.KimiLogReader.RoutedModels(reader.ReadToEnd());
+            _kimiRoutedModels = new KimiModelMap(stamp, parsed);
+            return parsed;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return cached.Models;
+        }
     }
 
     /// "--C-Users-me-proj--" → C:\Users\me\proj. Lossy like Claude's folder

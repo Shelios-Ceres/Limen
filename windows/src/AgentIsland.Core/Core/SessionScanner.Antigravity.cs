@@ -78,6 +78,7 @@ public static partial class SessionScanner
                     // 在问用户：和 Kimi 一样，会话仍算在跑，由 PendingPrompt 说它在等你；
                     // NeedsYou 在这里只表示“做完了”。
                     PendingPrompt = asking ? new PhaseReading(AgentPhase.Asking, lastCall, state.Modified) : null,
+                    Model = SessionModel(path, SessionTurnState.Antigravity),
                 };
                 conversations[conversation] = new AntigravityConversation(conversation, path, row, session, asking);
             }
@@ -200,6 +201,7 @@ public static partial class SessionScanner
                 Children = inner.Nodes,
                 Omitted = inner.Omitted,
                 OmittedRunning = inner.OmittedRunning,
+                Model = kid.Session.Model,
             });
         }
         var top = TaskTrees.Trim(all, notParsed);

@@ -186,6 +186,18 @@ public sealed class DrawerStore : INotifyPropertyChanged
         }
     }
 
+    /// Whether sessions drive characters by the active model family (default) or by host app.
+    public PetRoutingMode PetRoutingMode
+    {
+        get => PetRouting.Parse(Preferences.Get<string?>(PetRouting.PreferenceKey));
+        set
+        {
+            if (PetRoutingMode == value) return;
+            Preferences.Set(PetRouting.PreferenceKey, value.RawValue());
+            Raise(nameof(PetRoutingMode));
+        }
+    }
+
     /// The characters stay put: dragging does not move the drawer, and a
     /// character appearing or leaving does not shift the ones above it.
     public bool Locked

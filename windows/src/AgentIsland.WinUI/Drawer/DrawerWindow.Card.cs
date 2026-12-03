@@ -62,30 +62,46 @@ internal sealed partial class DrawerWindow
     }
 
     /// 卡上显示的：任务列表、紧凑额度、警告和 token。应用不在时头部右侧写它为什么不在。
-    private StatusCard CardFor(Bot bot, CharacterTheme theme) =>
-        StatusCards.For(bot.Provider, bot.Phase, bot.Detail, bot.Running) with
+    private StatusCard CardFor(Bot bot, CharacterTheme theme)
+    {
+        var mode = DrawerStore.Shared.PetRoutingMode;
+        var card = StatusCards.For(bot.Provider, bot.Phase, bot.Detail, bot.Running) with
         {
-            TaskRows = TasksFor(bot, theme),
+            TaskRows = TasksFor(bot, theme, mode),
             Quota = StatusTaskRows.Quota(bot.Provider),
             Loading = !ActivityMonitor.Shared.HasScanned,
             Warnings = AgentReports.Warnings(bot.Provider),
             Away = bot.Rest is { } rest ? RestDetail(rest, bot.Provider) : null,
         };
+        return RoutedActivity.SanitizeCardForRouting(
+            card, mode, ProviderVisibilityStore.Shared.IsCharacterDetected(bot.Provider));
+    }
 
     /// 这个角色名下各会话的任务列表。角色自己的头号会话用角色正在演的 phase，好和动画说的一致。
     /// Grok 的角色演的可能是 Cursor 的 phase（SharedSubscription.Pick），那时不挂到 Grok 的会话上。
-    private IReadOnlyList<StatusTaskRow> TasksFor(Bot bot, CharacterTheme theme)
+    private IReadOnlyList<StatusTaskRow> TasksFor(Bot bot, CharacterTheme theme, PetRoutingMode mode)
     {
         var monitor = ActivityMonitor.Shared;
-        var sessions = monitor.Sessions.Where(s => s.Tool.ToDisplayProvider().Character() == bot.Provider);
+        var sessions = monitor.Sessions.Where(s => ModelFamilyRouter.Route(s.Tool, s.Model, mode) == bot.Provider);
         var phases = new Dictionary<string, PhaseReading>(monitor.Phases, StringComparer.Ordinal);
-        if (bot.Rest is null && bot.Phase != AgentPhase.Idle
+        if (mode == PetRoutingMode.ByModel)
+        {
+            if (bot.Rest is null && bot.Phase != AgentPhase.Idle
+                && _activity.ForCharacter(bot.Provider).Phase == bot.Phase
+                && _leadSessions.TryGetValue(bot.Provider, out var leadId))
+            {
+                phases[leadId] = new PhaseReading(bot.Phase, bot.Detail, null);
+            }
+        }
+        else if (bot.Rest is null && bot.Phase != AgentPhase.Idle
             && _activity.ForProvider(bot.Tool.ToDisplayProvider()).Phase == bot.Phase
             && monitor.ThreadFor(bot.Tool) is { } thread)
         {
             phases[bot.Tool.RawValue() + ":" + thread.SessionId] = new PhaseReading(bot.Phase, bot.Detail, null);
         }
-        return StatusTaskRows.Build(sessions, phases, DateTimeOffset.UtcNow, theme == CharacterTheme.Pixel, SessionMetricsStore.Shared.Snapshot());
+        return StatusTaskRows.Build(
+            sessions, phases, DateTimeOffset.UtcNow, theme == CharacterTheme.Pixel,
+            SessionMetricsStore.Shared.Snapshot(), bot.Provider, mode);
     }
 
     /// 全员卡的面板：默认钉 Claude 的额度（D3，悬停某个角色时会换成它的单角色卡，那里有它自己的额度），
@@ -93,7 +109,10 @@ internal sealed partial class DrawerWindow
     private HoverCardPanel PanelFor(IEnumerable<Bot> bots)
     {
         var shown = bots.ToList();
-        var pinned = shown.Any(b => b.Provider == DisplayProvider.Claude) ? StatusTaskRows.Quota(DisplayProvider.Claude) : null;
+        var pinned = shown.Any(b => b.Provider == DisplayProvider.Claude)
+            && ProviderVisibilityStore.Shared.IsCharacterDetected(DisplayProvider.Claude)
+            ? StatusTaskRows.Quota(DisplayProvider.Claude)
+            : null;
         var total = StatusTaskRows.Total(_bots.Select(b => StatusTaskRows.Totals(b.Provider)), TokenCountModeStore.Shared.Mode, DateTimeOffset.Now);
         return new HoverCardPanel(pinned, ProviderIdentity.DisplayName(DisplayProvider.Claude), total);
     }

@@ -1,3 +1,4 @@
+using AgentIsland.Core;
 using AgentIsland.Model;
 using AgentIsland.WinUI.Platform;
 using Microsoft.UI.Windowing;
@@ -26,12 +27,37 @@ internal sealed partial class DrawerWindow
         public int[] Shown { get; } = Visible.Select(b => b.Index).ToArray();
     }
 
-    private Plan PlanLayout()
+    private Dictionary<DisplayProvider, bool> PlannedRequestedVisibility()
     {
         var visibility = ProviderVisibilityStore.Shared;
+        var mode = DrawerStore.Shared.PetRoutingMode;
+        return RoutedActivity.VisibleCharacters(
+            _bots.Select(b => b.Provider),
+            mode,
+            visibility.IsShown,
+            visibility.IsHidden,
+            ActivityMonitor.Shared.Sessions,
+            _presence,
+            DateTimeOffset.UtcNow);
+    }
+
+    private List<Bot> PlannedVisibleBots()
+    {
+        var shown = DrawerVisibility.Characters(PlannedRequestedVisibility());
+        return Ordered(_bots.Where(b => shown[b.Provider])).ToList();
+    }
+
+    private bool RosterNeedsRelayout()
+    {
+        if (_laidOut is not { } last) return false;
+        var next = PlannedVisibleBots().Select(b => b.Index).ToArray();
+        return !last.Shown.SequenceEqual(next);
+    }
+
+    private Plan PlanLayout()
+    {
         var store = DrawerStore.Shared;
-        var shown = DrawerVisibility.Characters(_bots.ToDictionary(b => b.Provider, b => visibility.IsShown(b.Provider)));
-        var visible = Ordered(_bots.Where(b => shown[b.Provider])).ToList();
+        var visible = PlannedVisibleBots();
         var screen = _screen = ResolveScreen();
         var scale = screen.Scale;
         var width = (int)Math.Ceiling((InnerInset + BotSize + EdgeInset) * scale);

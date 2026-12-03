@@ -59,6 +59,11 @@ internal sealed partial class HoverCard
         name.Tag = SystemFace;
         name.VerticalAlignment = VerticalAlignment.Center;
         Place(first, name, 0, 1);
+        if (row.SourceBadge is { Length: > 0 } sourceBadge)
+        {
+            first.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            Place(first, SourceBadgeElement(sourceBadge, pixel), 0, 2);
+        }
         stack.Children.Add(first);
         var room = width - Mark;
         if (row.Metrics is not { } metrics)
@@ -233,6 +238,25 @@ internal sealed partial class HoverCard
         Place(line, word, 0, 2);
         return line;
     }
+
+    /// 跨宿主来源微标（如 "via AGY"）：轻量柔和胶囊，只放主对话第 1 行右侧，不干扰第 2 行宽度测算。
+    private static FrameworkElement SourceBadgeElement(string text, bool pixel) => new Border
+    {
+        Margin = new Thickness(6, 0, 0, 0),
+        Padding = pixel ? new Thickness(PixelPlate.Cell * 2, 0, PixelPlate.Cell * 2, 0) : new Thickness(5, 1, 5, 1),
+        CornerRadius = new CornerRadius(pixel ? 0 : 4),
+        BorderThickness = new Thickness(1),
+        BorderBrush = Res<Brush>("DividerStrokeColorDefaultBrush"),
+        VerticalAlignment = VerticalAlignment.Center,
+        Child = new TextBlock
+        {
+            Text = text,
+            FontSize = 10,
+            Foreground = Res<Brush>("TextFillColorTertiaryBrush"),
+            TextTrimming = TextTrimming.None,
+            VerticalAlignment = VerticalAlignment.Center,
+        },
+    };
 
     /// Pixel 的标记占满 10 DIP，离名字再空一格；Classic 的标记本身就比列窄。
     private static Thickness NameGap(bool pixel) => new(pixel ? PixelPlate.Cell : 0, 0, 0, 0);

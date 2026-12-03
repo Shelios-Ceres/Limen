@@ -10,21 +10,29 @@ internal sealed partial class DrawerWindow
 {
     private async void Poll()
     {
-        if (_pollInFlight) return;
+        if (_pollInFlight)
+        {
+            _pollAgain = true;
+            return;
+        }
         _pollInFlight = true;
         try
         {
             var now = DateTimeOffset.UtcNow;
             var monitor = ActivityMonitor.Shared;
+            var mode = DrawerStore.Shared.PetRoutingMode;
+            var isOffline = monitor.IsOffline;
             // Settings can show any provider, including one whose character is hidden.
-            var jobs = _bots
-                .Select(b =>
-                {
-                    var thread = monitor.ThreadFor(b.Tool);
-                    return (Bot: b, Tool: b.Tool, State: monitor.StateFor(b.Tool), Path: thread?.TranscriptPath,
-                        Running: monitor.RunningFor(b.Tool), Prompt: thread?.PendingPrompt, TurnFailed: thread?.TurnFailed ?? false);
-                })
-                .ToList();
+            var jobs = mode == PetRoutingMode.ByHost
+                ? _bots
+                    .Select(b =>
+                    {
+                        var thread = monitor.ThreadFor(b.Tool);
+                        return (Bot: b, Tool: b.Tool, State: monitor.StateFor(b.Tool), Path: thread?.TranscriptPath,
+                            Running: monitor.RunningFor(b.Tool), Prompt: thread?.PendingPrompt, TurnFailed: thread?.TurnFailed ?? false);
+                    })
+                    .ToList()
+                : null;
             // Tail reads stay off the UI thread. Working sessions are read for
             // how they work, network trouble for a prompt that may be open, and
             // finished turns for whether they ended on an error.
@@ -34,14 +42,27 @@ internal sealed partial class DrawerWindow
             var sessions = monitor.Sessions;
             // 缓存率和速度只有卡上才显示：卡关着不读日志（卡打开时 OpenCard 会立刻补读一次）。
             var cardOpen = _card.IsOpen;
-            var (readings, presence, metricsChanged) = await Task.Run(() =>
+            var (evaluation, readings, presence, metricsChanged) = await Task.Run(() =>
             {
-                return (jobs
-                    .Select(job => job.Prompt ?? (job.State is ActivityState.Working or ActivityState.NetworkTrouble or ActivityState.NeedsYou
-                        && job.Path is { } path
-                        ? AgentPhaseClassifier.Classify(job.Tool, path, now)
-                        : null))
-                    .ToList(), lookAround ? AgentPresences.Now() : null,
+                RoutedEvaluation? routed = null;
+                List<PhaseReading?>? hostReadings = null;
+                if (mode == PetRoutingMode.ByModel)
+                {
+                    routed = RoutedActivity.EvaluateByModel(sessions, now, isOffline);
+                }
+                else
+                {
+                    hostReadings = jobs!
+                        .Select(job => job.Prompt ?? (job.State is ActivityState.Working or ActivityState.NetworkTrouble or ActivityState.NeedsYou
+                            && job.Path is { } path
+                            ? AgentPhaseClassifier.Classify(job.Tool, path, now)
+                            : null))
+                        .ToList();
+                }
+                return (
+                    routed,
+                    hostReadings,
+                    lookAround ? AgentPresences.Now() : null,
                     // 缓存率和速度也在这里读（本机日志尾部，每个会话最多 5 秒一次），不占 UI 线程。
                     cardOpen && SessionMetricsStore.Shared.Refresh(sessions));
             });
@@ -53,20 +74,31 @@ internal sealed partial class DrawerWindow
                 _presenceAt = seconds;
             }
             var recounted = false;
-            var results = new List<(Bot Bot, AgentPhase Phase, string? Detail, int Running)>();
-            for (var i = 0; i < jobs.Count; i++)
+            if (evaluation is not null)
             {
-                var (bot, tool, state, _, running, _, turnFailed) = jobs[i];
-                var reading = readings[i];
-                var phase = AgentPhases.Combine(state, reading, turnFailed);
-                var detail = reading is { } r && r.Phase == phase ? r.Detail : null;
-                if (phase == AgentPhase.NetworkTrouble && detail is null && monitor.IsOffline)
-                {
-                    detail = L10n.Tr("No internet connection");
-                }
-                results.Add((bot, phase, detail, running));
+                _activity = evaluation.Frame;
+                _leadSessions = evaluation.LeadSessions;
             }
-            _activity = new DrawerActivityFrame(results.Select(r => (r.Bot.Provider, r.Phase, r.Detail, r.Running)));
+            else
+            {
+                var results = new List<(Bot Bot, AgentPhase Phase, string? Detail, int Running)>();
+                for (var i = 0; i < jobs!.Count; i++)
+                {
+                    var (bot, tool, state, _, running, _, turnFailed) = jobs[i];
+                    var reading = readings![i];
+                    var phase = AgentPhases.Combine(state, reading, turnFailed);
+                    var detail = reading is { } r && r.Phase == phase ? r.Detail : null;
+                    if (phase == AgentPhase.NetworkTrouble && detail is null && isOffline)
+                    {
+                        detail = L10n.Tr("No internet connection");
+                    }
+                    results.Add((bot, phase, detail, running));
+                }
+                _activity = new DrawerActivityFrame(results.Select(r => (r.Bot.Provider, r.Phase, r.Detail, r.Running)));
+                _leadSessions = new Dictionary<DisplayProvider, string>();
+            }
+            // ByModel 模式下动态路由宠物随会话出现/消失平滑入场与退场。
+            if (RosterNeedsRelayout()) Layout();
             foreach (var bot in _bots)
             {
                 var activity = _activity.ForCharacter(bot.Provider);
@@ -91,6 +123,11 @@ internal sealed partial class DrawerWindow
         finally
         {
             _pollInFlight = false;
+            if (_pollAgain && !_closed)
+            {
+                _pollAgain = false;
+                Poll();
+            }
         }
     }
 
@@ -190,15 +227,19 @@ internal sealed partial class DrawerWindow
 
     private static readonly bool DebugRest = Environment.GetEnvironmentVariable("AGENTISLAND_DEBUG_REST") == "1";
 
-    /// Why an idle character rests: every app of its agent (Grok's with
-    /// Cursor's) closed or out of sight; null while any is on screen.
+    /// Why an idle character rests: every contributing host app closed or out of sight;
+    /// null while any is on screen. Under ByModel, active cross-host sessions contribute
+    /// their real host's presence so an uninstalled native host never forces sleep.
     /// AGENTISLAND_DEBUG_REST=1 rests every idle character.
     private AgentPresence? Away(Bot bot)
     {
         if (DebugRest) return AgentPresence.Minimized;
-        var tools = bot.Provider == DisplayProvider.Grok ? new[] { TriggerTool.Grok, TriggerTool.Cursor } : new[] { bot.Tool };
-        var most = tools.Select(tool => _presence.TryGetValue(tool, out var presence) ? presence : AgentPresence.Open).Min();
-        return most == AgentPresence.Open ? null : most;
+        return RoutedActivity.Away(
+            bot.Provider,
+            DrawerStore.Shared.PetRoutingMode,
+            ActivityMonitor.Shared.Sessions,
+            _presence,
+            DateTimeOffset.UtcNow);
     }
 
     /// Why a character rests, in words; Grok's shared character names its apps.

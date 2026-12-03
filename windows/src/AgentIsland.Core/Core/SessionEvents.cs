@@ -35,6 +35,9 @@ public sealed record SessionEvent(
 
     /// How many unread messages a Mail event stands for.
     public int Count { get; init; } = 1;
+
+    /// The latest model id observed on the source session, used for model-family routing.
+    public string? Model { get; init; }
 }
 
 /// What one scan found: Fresh is what turned up since the last scan, Waiting
@@ -143,6 +146,7 @@ public sealed class SessionEventDetector
             "mail:" + session.Id + ":" + state.Batch, newest)
         {
             Count = session.UnreadMail.Count,
+            Model = session.Model,
         };
         return (item, added.Any(file => now - file.At < FreshFor));
     }
@@ -172,7 +176,10 @@ public sealed class SessionEventDetector
         if (session.TurnEnded && session.Status.IsAttentionState())
         {
             return new SessionEvent(session.Tool, session.SessionId, title, SessionEventKind.Error,
-                "error:" + sessionKey + ":" + turn, session.Modified);
+                "error:" + sessionKey + ":" + turn, session.Modified)
+            {
+                Model = session.Model,
+            };
         }
         if (session.Status != ActivityState.NeedsYou) return null;
         var failed = session.TurnFailed
@@ -181,7 +188,10 @@ public sealed class SessionEventDetector
             session.Tool, session.SessionId, title,
             failed ? SessionEventKind.Error : SessionEventKind.Done,
             (failed ? "error:" : "done:") + sessionKey + ":" + turn,
-            session.Modified);
+            session.Modified)
+        {
+            Model = session.Model,
+        };
     }
 
     private static SessionEvent Prompt(ScannedSession session, string title, PhaseReading prompt, DateTimeOffset now)
@@ -194,7 +204,10 @@ public sealed class SessionEventDetector
             session.Tool, session.SessionId, title,
             approval ? SessionEventKind.Approval : SessionEventKind.Question,
             (approval ? "approval:" : "question:") + session.Id + ":" + stamp,
-            prompt.At ?? now);
+            prompt.At ?? now)
+        {
+            Model = session.Model,
+        };
     }
 }
 

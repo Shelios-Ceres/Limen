@@ -549,6 +549,10 @@ public static class L10n
         ["New mail"] = "有新消息",
         ["{0} new messages"] = "{0} 条新消息",
         ["Reading sessions…"] = "正在读取会话…",
+        ["Pet routing"] = "宠物驱动方式",
+        ["By model"] = "按实际模型",
+        ["By host"] = "按宿主 Agent",
+        ["Drive each character by the model running in a session, or by the host agent app"] = "按会话实际调用的模型家族驱动对应宠物，或按宿主 Agent 应用归属",
     };
     /// English display overrides, mirroring macOS en.lproj where key and
     /// value diverge: the key namespace is frozen history, the values carry

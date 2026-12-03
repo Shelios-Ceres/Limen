@@ -53,28 +53,39 @@ internal sealed partial class DrawerWindow
         DrawerStore.Shared.SpeechBubbles && _shown && bot.Visible && now >= SpeechQuietAtStartSeconds
         && !(_card.IsOpen && (_cardBot is null || _cardBot == bot));
 
-    /// A scan found something new in a session: its agent's character says so,
-    /// even while the agent's overall phase stays Working.
+    private static readonly HashSet<string> EmptyWaitingKeys = new(StringComparer.Ordinal);
+
+    /// A scan found something new in a session: its target character says so,
+    /// even while the character's overall phase stays Working.
     private void OnSessionEvents(IReadOnlyList<SessionEvent> events)
     {
-        if (_closed) return;
+        if (_closed || events.Count == 0) return;
+        // ByModel 下新模型会话的首轮事件可能先于异步 Watch(ActivityMonitor) 触发；
+        // 先同步刷新布局确保目标路由宠物的 bot.Visible 已置 true，再判定 MaySpeak。
+        if (RosterNeedsRelayout()) Layout();
         var now = _clock.Elapsed.TotalSeconds;
+        var mode = DrawerStore.Shared.PetRoutingMode;
         foreach (var item in events)
         {
-            var character = item.Tool.ToDisplayProvider().Character();
-            DebugTrace.Write($"session event {item.Kind} {item.Key} \"{item.Title}\"");
+            var character = ModelFamilyRouter.Route(item.Tool, item.Model, mode);
+            DebugTrace.Write($"session event {item.Kind} {item.Key} \"{item.Title}\" -> {character}");
             if (_bots.FirstOrDefault(b => b.Provider == character) is not { } bot || !MaySpeak(bot, now)) continue;
+            if (!_speechGuard.TryClaim(item.Key)) continue;
             bot.Speech.Rules = _theme == CharacterTheme.Pixel ? SpeechRules.Pixel : SpeechRules.Classic;
             bot.Speech.Add(item);
         }
         PumpSpeech(now);
     }
 
-    /// Takes back what the sessions have moved on from and pops the next
-    /// bubble once a bot is free.
+    /// Takes back what the sessions have moved on from (or routed to another
+    /// character) and pops the next bubble once a bot is free.
     private void PumpSpeech(double now)
     {
-        var waiting = ActivityMonitor.Shared.Waiting.Select(item => item.Key).ToHashSet(StringComparer.Ordinal);
+        var mode = DrawerStore.Shared.PetRoutingMode;
+        var waiting = ActivityMonitor.Shared.Waiting;
+        var allWaiting = waiting.Select(item => item.Key).ToHashSet(StringComparer.Ordinal);
+        _speechGuard.Prune(allWaiting);
+        var byCharacter = RoutedActivity.WaitingKeysByCharacter(waiting, mode);
         foreach (var bot in _bots)
         {
             bot.Speech.Rules = _theme == CharacterTheme.Pixel ? SpeechRules.Pixel : SpeechRules.Classic;
@@ -83,7 +94,8 @@ internal sealed partial class DrawerWindow
                 bot.Speech.Clear();
                 continue;
             }
-            if (bot.Speech.Reconcile(waiting) && bot.Bubble is { IsOpen: true } open && !bot.PhaseLine) open.Hide(animated: true);
+            var botWaiting = byCharacter.TryGetValue(bot.Provider, out var keys) ? keys : EmptyWaitingKeys;
+            if (bot.Speech.Reconcile(botWaiting) && bot.Bubble is { IsOpen: true } open && !bot.PhaseLine) open.Hide(animated: true);
             if (bot.Speech.Next(now) is { } speech) SaySpeech(bot, speech, now);
         }
     }

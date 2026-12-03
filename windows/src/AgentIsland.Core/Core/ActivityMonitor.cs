@@ -364,7 +364,7 @@ public sealed class ActivityMonitor : INotifyPropertyChanged
     /// finished turn, so a needsYou ranked first would mask a genuinely
     /// running sibling until it ages out. Trouble a session
     /// wrote down stays above working so real anomalies surface.
-    private static int SelectionPriority(ScannedSession session) =>
+    internal static int SelectionPriority(ScannedSession session) =>
         session.PendingPrompt is not null ? 4 : session.Status switch
         {
             ActivityState.NetworkTrouble or ActivityState.AuthRequired => 3,

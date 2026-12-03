@@ -43,6 +43,7 @@ public static partial class SessionScanner
             {
                 TurnEnded = state.TurnEnded,
                 TurnFailed = EndedInError(path, state.Status, SessionTurnState.Claude, widen: true),
+                Model = SessionModel(path, SessionTurnState.Claude, widen: true),
             });
         }
         if (TaskTreesEnabled) AttachClaudeChildren(output, desktopSessions, now);

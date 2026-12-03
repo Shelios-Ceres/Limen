@@ -244,6 +244,7 @@ public static class Program
                 ("CrashLogTests", CrashLogTests.RunAll, null),
                 ("RuntimeBoundaryTests", RuntimeBoundaryTests.RunAll, null),
                 ("MemoryAndIconTests", MemoryAndIconTests.RunAll, null),
+                ("ModelRoutingTests", ModelRoutingTests.RunAll, null),
             };
             foreach (var (name, run, windowsOnly) in suites)
             {

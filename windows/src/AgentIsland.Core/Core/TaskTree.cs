@@ -52,6 +52,9 @@ public sealed record TaskNode(
 
     /// 被省掉的里面确定在跑或在等你的数量（下限：没读它们的记录就不知道，不算在内）。
     public int OmittedRunning { get; init; }
+
+    /// 子任务观测到的模型 id（仅供记录，子任务树始终随父会话整体归属，不拆树）。
+    public string? Model { get; init; }
 }
 
 public static class TaskTrees

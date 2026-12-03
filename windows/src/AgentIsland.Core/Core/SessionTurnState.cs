@@ -22,7 +22,8 @@ public enum TurnTrouble
 /// connection, as of its latest record.
 public readonly record struct SessionTurnStatus(
     bool IsDone, string? Key, DateTimeOffset? ActivityDate, bool Idle = false,
-    TurnTrouble Trouble = TurnTrouble.None, DateTimeOffset? RetryingUntil = null);
+    TurnTrouble Trouble = TurnTrouble.None, DateTimeOffset? RetryingUntil = null,
+    string? Model = null);
 
 /// Classifies the tail of a transcript: is the latest turn finished (the user
 /// is "up"), and which event identifies that turn. Direct port of the macOS
@@ -73,6 +74,8 @@ public static class SessionTurnState
                 {
                     var message = Jsonl.GetObject(root, "message");
                     var stop = message is { } m ? Jsonl.GetString(m, "stop_reason") : null;
+                    var model = (message is { } mm ? ValidModel(Jsonl.GetString(mm, "model")) : null)
+                        ?? FindClaudeModel(lines, i - 1, sidechainIsTheConversation);
                     // Claude Code writes rate-limit / API-error lines with the
                     // SAME envelope as a finished turn (type:assistant,
                     // stop_reason:"stop_sequence") but flags them
@@ -80,36 +83,55 @@ public static class SessionTurnState
                     // limit · resets 2:20am"). The turn is over, but on an
                     // error, so it must never read as plain "your turn".
                     if (Jsonl.GetBool(root, "isApiErrorMessage") == true)
-                        return new SessionTurnStatus(true, Key(root, lines[i]), Date(root), Trouble: TroubleFrom(MessageText(message)));
+                        return new SessionTurnStatus(true, Key(root, lines[i]), Date(root), Trouble: TroubleFrom(MessageText(message)), Model: model);
                     var isDone = stop is "end_turn" or "stop_sequence" or "stop";
-                    return new SessionTurnStatus(isDone, Key(root, lines[i]), Date(root), RetryingUntil: isDone ? null : retryingUntil);
+                    return new SessionTurnStatus(isDone, Key(root, lines[i]), Date(root), RetryingUntil: isDone ? null : retryingUntil, Model: model);
                 }
                 case "user":
+                {
                     // Agent runs usually end on the final tool result (marked
                     // toolEndsTurn) rather than an assistant stop; without
                     // this a finished agent never reads as done.
                     if (Jsonl.GetBool(root, "toolEndsTurn") == true)
                     {
+                        var endModel = FindClaudeModel(lines, i - 1, sidechainIsTheConversation);
                         if (sidechainIsTheConversation)
-                            return new SessionTurnStatus(true, Key(root, lines[i]), Date(root));
+                            return new SessionTurnStatus(true, Key(root, lines[i]), Date(root), Model: endModel);
                         // In a main transcript this is a headless SDK run (a
                         // security review, say) that ends on its structured
                         // output: finished, and nobody is waiting on it.
-                        return new SessionTurnStatus(false, Key(root, lines[i]), Date(root), Idle: true);
+                        return new SessionTurnStatus(false, Key(root, lines[i]), Date(root), Idle: true, Model: endModel);
                     }
                     // Image captions, command caveats and compaction summaries
                     // are not prompts.
                     if (Jsonl.GetBool(root, "isMeta") == true || Jsonl.GetBool(root, "isCompactSummary") == true) continue;
+                    var model = FindClaudeModel(lines, i - 1, sidechainIsTheConversation);
                     // An interrupt, or a local command answering itself
                     // (/compact, /model): over, and the model owes nothing.
                     if (AgentPhaseClassifier.IsInterrupt(root) || AgentPhaseClassifier.IsLocalCommandOutput(root))
-                        return new SessionTurnStatus(false, Key(root, lines[i]), Date(root), Idle: true);
-                    return new SessionTurnStatus(false, Key(root, lines[i]), Date(root), RetryingUntil: retryingUntil);
+                        return new SessionTurnStatus(false, Key(root, lines[i]), Date(root), Idle: true, Model: model);
+                    return new SessionTurnStatus(false, Key(root, lines[i]), Date(root), RetryingUntil: retryingUntil, Model: model);
+                }
                 default:
                     continue;
             }
         }
         return new SessionTurnStatus(false, null, null);
+    }
+
+    private static string? FindClaudeModel(IReadOnlyList<string> lines, int from, bool sidechainIsTheConversation)
+    {
+        for (var i = from; i >= 0; i--)
+        {
+            using var doc = Jsonl.TryParseLine(lines[i]);
+            if (doc is null) continue;
+            var root = doc.RootElement;
+            if (!sidechainIsTheConversation && Jsonl.GetBool(root, "isSidechain") == true) continue;
+            if (Jsonl.GetString(root, "type") != "assistant") continue;
+            if (Jsonl.GetObject(root, "message") is { } message && ValidModel(Jsonl.GetString(message, "model")) is { } model)
+                return model;
+        }
+        return null;
     }
 
     /// An open turn is dated by its newest line, not by its start, or every
@@ -120,6 +142,7 @@ public static class SessionTurnState
     public static SessionTurnStatus Codex(IReadOnlyList<string> lines)
     {
         DateTimeOffset? newest = null;
+        string? model = null;
         for (var i = lines.Count - 1; i >= 0; i--)
         {
             using var doc = Jsonl.TryParseLine(lines[i]);
@@ -129,31 +152,51 @@ public static class SessionTurnState
             var type = Jsonl.GetString(root, "type");
             var payload = Jsonl.GetObject(root, "payload");
             var payloadType = payload is { } p ? Jsonl.GetString(p, "type") : null;
+            if (type == "turn_context")
+            {
+                model ??= payload is { } ctx ? ValidModel(Jsonl.GetString(ctx, "model")) : null;
+                continue;
+            }
             if (type == "event_msg")
             {
                 if (IsCodexUserOrStart(payloadType))
-                    return new SessionTurnStatus(false, Key(root, lines[i]), newest);
+                    return new SessionTurnStatus(false, Key(root, lines[i]), newest, Model: model ?? FindCodexModel(lines, i - 1));
                 if (payloadType is "task_complete" or "turn/completed")
                 {
+                    var resolvedModel = model ?? FindCodexModel(lines, i - 1);
                     var trouble = ErrorText(payload) is { } error ? TroubleFrom(error) : TurnTrouble.None;
                     // /compact, /undo and a !command run as tasks of their own
                     // that the model never answers: over, and nothing is owed.
                     if (trouble == TurnTrouble.None && IsCodexLocalTask(lines, i))
-                        return new SessionTurnStatus(false, Key(root, lines[i]), Date(root), Idle: true);
-                    return new SessionTurnStatus(true, Key(root, lines[i]), Date(root), Trouble: trouble);
+                        return new SessionTurnStatus(false, Key(root, lines[i]), Date(root), Idle: true, Model: resolvedModel);
+                    return new SessionTurnStatus(true, Key(root, lines[i]), Date(root), Trouble: trouble, Model: resolvedModel);
                 }
                 if (payloadType == "turn_aborted")
-                    return new SessionTurnStatus(false, Key(root, lines[i]), Date(root), Idle: true);
+                    return new SessionTurnStatus(false, Key(root, lines[i]), Date(root), Idle: true, Model: model ?? FindCodexModel(lines, i - 1));
             }
             if (type == "response_item"
                 && payloadType == "message"
                 && payload is { } pm
                 && Jsonl.GetString(pm, "role") == "user")
             {
-                return new SessionTurnStatus(false, Key(root, lines[i]), newest);
+                return new SessionTurnStatus(false, Key(root, lines[i]), newest, Model: model ?? FindCodexModel(lines, i - 1));
             }
         }
-        return new SessionTurnStatus(false, null, newest);
+        return new SessionTurnStatus(false, null, newest, Model: model);
+    }
+
+    private static string? FindCodexModel(IReadOnlyList<string> lines, int from)
+    {
+        for (var i = from; i >= 0; i--)
+        {
+            using var doc = Jsonl.TryParseLine(lines[i]);
+            if (doc is null) continue;
+            var root = doc.RootElement;
+            if (Jsonl.GetString(root, "type") != "turn_context") continue;
+            if (Jsonl.GetObject(root, "payload") is { } ctx && ValidModel(Jsonl.GetString(ctx, "model")) is { } model)
+                return model;
+        }
+        return null;
     }
 
     /// Whether the Codex task a completion closes ran without the model:
@@ -209,7 +252,9 @@ public static class SessionTurnState
     public static SessionTurnStatus Grok(IReadOnlyList<string> lines)
     {
         SessionTurnStatus? newest = null;
+        string? model = null;
         var retries = 0;
+        var stoppedAt = -1;
         for (var i = lines.Count - 1; i >= 0; i--)
         {
             using var doc = Jsonl.TryParseLine(lines[i]);
@@ -217,6 +262,7 @@ public static class SessionTurnState
             if (Jsonl.GetObject(doc.RootElement, "params") is not { } parameters) continue;
             if (Jsonl.GetObject(parameters, "update") is not { } update) continue;
             var kind = Jsonl.GetString(update, "sessionUpdate");
+            if (kind == "turn_completed") model ??= GrokModelOf(update);
             if (kind is not ("turn_completed" or "user_message_chunk" or "agent_thought_chunk"
                 or "agent_message_chunk" or "tool_call" or "tool_call_update" or "retry_state"))
             {
@@ -230,13 +276,43 @@ public static class SessionTurnState
                     : "";
                 newest = new SessionTurnStatus(kind == "turn_completed", seconds + ":" + kind, stamp);
             }
-            if (kind != "retry_state") break;
+            if (kind != "retry_state")
+            {
+                stoppedAt = i;
+                break;
+            }
             retries++;
         }
-        if (newest is not { } status) return new SessionTurnStatus(false, null, null);
+        model ??= FindGrokModel(lines, stoppedAt - 1);
+        if (newest is not { } status) return new SessionTurnStatus(false, null, null, Model: model);
         return retries >= RetriesBeforeTrouble && status.ActivityDate is { } at
-            ? status with { RetryingUntil = at + RetryGrace }
-            : status;
+            ? status with { RetryingUntil = at + RetryGrace, Model = model }
+            : status with { Model = model };
+    }
+
+    private static string? GrokModelOf(JsonElement update)
+    {
+        if (Jsonl.GetObject(update, "usage") is not { } usage) return null;
+        if (Jsonl.GetObject(usage, "modelUsage") is not { } modelUsage) return null;
+        foreach (var entry in modelUsage.EnumerateObject())
+        {
+            if (ValidModel(entry.Name) is { } valid) return valid;
+        }
+        return null;
+    }
+
+    private static string? FindGrokModel(IReadOnlyList<string> lines, int from)
+    {
+        for (var i = from; i >= 0; i--)
+        {
+            using var doc = Jsonl.TryParseLine(lines[i]);
+            if (doc is null) continue;
+            if (Jsonl.GetObject(doc.RootElement, "params") is not { } parameters) continue;
+            if (Jsonl.GetObject(parameters, "update") is not { } update) continue;
+            if (Jsonl.GetString(update, "sessionUpdate") != "turn_completed") continue;
+            if (GrokModelOf(update) is { } model) return model;
+        }
+        return null;
     }
 
     /// What an agent's error text says went wrong.
@@ -375,12 +451,14 @@ public static class SessionTurnState
     /// on a tool call.
     public static SessionTurnStatus Antigravity(IReadOnlyList<string> lines)
     {
+        string? model = null;
         for (var i = lines.Count - 1; i >= 0; i--)
         {
             using var doc = Jsonl.TryParseLine(lines[i]);
             if (doc is null) continue;
             var root = doc.RootElement;
             if (root.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+            model ??= ValidModel(Jsonl.GetString(root, "model"));
             if (Jsonl.GetString(root, "source") is not { } source) continue;
 
             DateTimeOffset? stamp = null;
@@ -410,14 +488,25 @@ public static class SessionTurnState
                     var spoke = Jsonl.GetString(root, "type") == "PLANNER_RESPONSE"
                         && !AntigravityHasToolCalls(root)
                         && Jsonl.GetString(root, "content") is { Length: > 0 };
-                    return new SessionTurnStatus(spoke, key, stamp);
+                    return new SessionTurnStatus(spoke, key, stamp, Model: model ?? FindAntigravityModel(lines, i - 1));
                 case "USER_EXPLICIT":
-                    return new SessionTurnStatus(false, key, stamp);
+                    return new SessionTurnStatus(false, key, stamp, Model: model ?? FindAntigravityModel(lines, i - 1));
                 default:
                     continue;
             }
         }
-        return new SessionTurnStatus(false, null, null);
+        return new SessionTurnStatus(false, null, null, Model: model);
+    }
+
+    private static string? FindAntigravityModel(IReadOnlyList<string> lines, int from)
+    {
+        for (var i = from; i >= 0; i--)
+        {
+            using var doc = Jsonl.TryParseLine(lines[i]);
+            if (doc is null || doc.RootElement.ValueKind != JsonValueKind.Object) continue;
+            if (ValidModel(Jsonl.GetString(doc.RootElement, "model")) is { } model) return model;
+        }
+        return null;
     }
 
     private static bool AntigravityHasToolCalls(System.Text.Json.JsonElement root)
@@ -492,18 +581,24 @@ public static class SessionTurnState
     public static SessionTurnStatus Kimi(IReadOnlyList<string> lines)
     {
         var compacted = false;
+        string? model = null;
         for (var i = lines.Count - 1; i >= 0; i--)
         {
             using var doc = Jsonl.TryParseLine(lines[i]);
             if (doc is null) continue;
             var root = doc.RootElement;
             if (Jsonl.GetString(root, "type") is not { } type) continue;
+            if (type == "usage.record")
+            {
+                model ??= ValidModel(Jsonl.GetString(root, "model"));
+                continue;
+            }
             var stamp = UnixMilliseconds(Jsonl.GetDouble(root, "time"));
             var key = Stamp(stamp) + ":" + type;
             switch (type)
             {
                 case "agent.turn.ended" or "turn.ended" or "prompt.completed" or "prompt.aborted":
-                    return new SessionTurnStatus(true, key, stamp);
+                    return new SessionTurnStatus(true, key, stamp, Model: model ?? FindKimiModel(lines, i - 1));
                 case "full_compaction.complete" or "full_compaction.begin":
                     // Walking back, complete is met before begin; between them the requests are the compaction's.
                     compacted = type == "full_compaction.complete";
@@ -513,12 +608,25 @@ public static class SessionTurnState
                 case "agent.message.appended" when IsKimiUserMessage(root):
                 case "prompt.accepted" or "agent.turn.started" or "turn.prompt" or "turn.steer"
                     or "llm.request" or "context.append_loop_event" or "turn.step.retrying":
-                    return new SessionTurnStatus(false, key, stamp, RetryingUntil: KimiRetryingUntil(lines, i));
+                    return new SessionTurnStatus(false, key, stamp, RetryingUntil: KimiRetryingUntil(lines, i), Model: model ?? FindKimiModel(lines, i - 1));
                 default:
                     continue;
             }
         }
-        return new SessionTurnStatus(false, null, null);
+        return new SessionTurnStatus(false, null, null, Model: model);
+    }
+
+    private static string? FindKimiModel(IReadOnlyList<string> lines, int from)
+    {
+        for (var i = from; i >= 0; i--)
+        {
+            using var doc = Jsonl.TryParseLine(lines[i]);
+            if (doc is null) continue;
+            var root = doc.RootElement;
+            if (Jsonl.GetString(root, "type") != "usage.record") continue;
+            if (ValidModel(Jsonl.GetString(root, "model")) is { } model) return model;
+        }
+        return null;
     }
 
     /// The newest retry at the end of an open Kimi turn, past the requests
@@ -563,30 +671,61 @@ public static class SessionTurnState
     public static SessionTurnStatus DeepSeek(IReadOnlyList<string> lines)
     {
         SessionTurnStatus? newest = null;
+        string? model = null;
         for (var i = lines.Count - 1; i >= 0; i--)
         {
             using var doc = Jsonl.TryParseLine(lines[i]);
             if (doc is null) continue;
             var root = doc.RootElement;
             if (Jsonl.GetString(root, "type") is not { } type) continue;
+            if (type == "request/header") model ??= DeepSeekModelOf(root);
             var stamp = UnixMilliseconds(Jsonl.GetDouble(root, "time"));
             var key = Stamp(stamp) + ":" + type;
             switch (type)
             {
                 case "turn/end":
-                    return new SessionTurnStatus(true, key, stamp);
+                    return new SessionTurnStatus(true, key, stamp, Model: model ?? FindDeepSeekModel(lines, i - 1));
                 case "session/end-seed" or "session/title" or "workspace/changes"
                     or "session-log-deepseek/delivery-accepted":
                     continue;
                 case "turn/start" or "user/message" or "agent/inbox/spliced" or "request/header" or "step/start"
                     or "assistant/message" or "tool/call" or "tool/result":
-                    return newest ?? new SessionTurnStatus(false, key, stamp);
+                    var resolved = newest ?? new SessionTurnStatus(false, key, stamp);
+                    return resolved with { Model = model ?? FindDeepSeekModel(lines, i - 1) };
                 default:
                     newest ??= new SessionTurnStatus(false, key, stamp);
                     continue;
             }
         }
-        return newest ?? new SessionTurnStatus(false, null, null);
+        var fallback = newest ?? new SessionTurnStatus(false, null, null);
+        return fallback with { Model = model };
+    }
+
+    private static string? DeepSeekModelOf(JsonElement root) =>
+        Jsonl.GetObject(root, "data") is { } data
+        && Jsonl.GetObject(data, "header") is { } header
+        && Jsonl.GetObject(header, "config") is { } config
+            ? ValidModel(Jsonl.GetString(config, "model"))
+            : null;
+
+    private static string? FindDeepSeekModel(IReadOnlyList<string> lines, int from)
+    {
+        for (var i = from; i >= 0; i--)
+        {
+            using var doc = Jsonl.TryParseLine(lines[i]);
+            if (doc is null) continue;
+            var root = doc.RootElement;
+            if (Jsonl.GetString(root, "type") != "request/header") continue;
+            if (DeepSeekModelOf(root) is { } model) return model;
+        }
+        return null;
+    }
+
+    private static string? ValidModel(string? raw)
+    {
+        var trimmed = raw?.Trim();
+        if (string.IsNullOrEmpty(trimmed) || ModelFamilyRouter.IsSynthetic(trimmed)) return null;
+        return trimmed;
     }
 
     private static string Stamp(DateTimeOffset? stamp) => stamp is { } s

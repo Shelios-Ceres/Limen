@@ -51,4 +51,8 @@ public sealed record ScannedSession(
 
     /// Files waiting unread in the session's mailbox, newest last.
     public IReadOnlyList<MailFile> UnreadMail { get; init; } = Array.Empty<MailFile>();
+
+    /// The latest valid model id observed in this session's transcript tail (or cached
+    /// across tail rollovers). ScannedSession.Tool always stays the real host tool.
+    public string? Model { get; init; }
 }

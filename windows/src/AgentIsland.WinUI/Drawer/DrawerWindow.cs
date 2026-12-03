@@ -126,9 +126,12 @@ internal sealed partial class DrawerWindow : Window
     private ICharacterEngine? _engine;
     private CharacterTheme _theme;
     private volatile CharacterTheme _loopTheme;
+    private PetRoutingMode _routingMode;
     private readonly SvgCanvas _svg = new();
     private readonly List<Bot> _bots = new();
     private DrawerActivityFrame _activity = new(Array.Empty<(DisplayProvider, AgentPhase, string?, int)>());
+    private IReadOnlyDictionary<DisplayProvider, string> _leadSessions = new Dictionary<DisplayProvider, string>();
+    private readonly SpeechRoutingGuard _speechGuard = new();
     // Which agents' apps are on screen, looked up about once a second.
     private IReadOnlyDictionary<TriggerTool, AgentPresence> _presence = new Dictionary<TriggerTool, AgentPresence>();
     private double _presenceAt = double.NegativeInfinity;
@@ -176,6 +179,7 @@ internal sealed partial class DrawerWindow : Window
     private bool _away;
     private readonly DisplayPower _displays = new();
     private bool _pollInFlight;
+    private bool _pollAgain;
     private bool _coveredByFullscreen;
     private bool _deliberatelyHidden;
     private int _topmostCountdown = TopmostEverySeconds;
@@ -213,6 +217,7 @@ internal sealed partial class DrawerWindow : Window
         UpdateCap();
 
         _theme = _loopTheme = DrawerStore.Shared.Theme;
+        _routingMode = DrawerStore.Shared.PetRoutingMode;
         _engine = CreateEngine(_theme);
         foreach (var provider in DisplayProviders.All)
         {
@@ -292,7 +297,14 @@ internal sealed partial class DrawerWindow : Window
             ApplyLooks();
             ApplyLock();
             UpdateCap();
+            var modeChanged = _routingMode != DrawerStore.Shared.PetRoutingMode;
+            _routingMode = DrawerStore.Shared.PetRoutingMode;
             Layout();
+            if (modeChanged)
+            {
+                Poll();
+                RefreshCard();
+            }
         });
         Watch(IslandTargetDisplayStore.Shared, Layout);
         ActivityMonitor.Shared.SessionEventsRaised += OnSessionEvents;
@@ -301,8 +313,13 @@ internal sealed partial class DrawerWindow : Window
         ActivityMonitor.Shared.WaitingChanged += RefreshCard;
         _subscriptions.Add(() => ActivityMonitor.Shared.WaitingChanged -= RefreshCard);
         Watch(UsageStore.Shared, RefreshCard);
-        // 每次扫描后：子任务的状态和“刚完成”的到期都不会改角色的 phase，卡要自己跟上。
-        Watch(ActivityMonitor.Shared, RefreshCard);
+        // 每次扫描后：子任务的状态和“刚完成”的到期都不会改角色的 phase，卡要自己跟上；
+        // ByModel 模式下有新模型宠物入场或退场时同步触发布局更新。
+        Watch(ActivityMonitor.Shared, () =>
+        {
+            if (RosterNeedsRelayout()) Layout();
+            RefreshCard();
+        });
         Watch(KimiUsageStore.Shared, RefreshCard);
         Watch(AntigravityUsageStore.Shared, RefreshCard);
         Watch(QuotaDisplayModeStore.Shared, RefreshCard);

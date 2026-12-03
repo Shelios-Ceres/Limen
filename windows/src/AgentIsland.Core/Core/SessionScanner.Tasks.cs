@@ -270,6 +270,7 @@ public static partial class SessionScanner
         var id = Path.GetFileNameWithoutExtension(file.Path);
         TaskNodeState state;
         PhaseReading? phase = null;
+        string? model = null;
         var updated = file.Modified;
         if (meta.Finished)
         {
@@ -280,6 +281,7 @@ public static partial class SessionScanner
             // 没写完成标记的：看记录自己。读不到记录就当它刚被起来。
             phase = AgentPhaseClassifier.ClassifyClaudeAgent(file.Path, now);
             var (turn, modified) = ReadTurn(file.Path, SessionTurnState.ClaudeAgent, p => TailLines(p));
+            model = turn.Model;
             updated = turn.ActivityDate is { } at && at > modified ? at : modified;
             state = NodeStateOf(turn, updated, phase, now);
         }
@@ -290,6 +292,7 @@ public static partial class SessionScanner
             AgentType = meta.AgentType.Length > 0 ? meta.AgentType : null,
             Phase = state is TaskNodeState.Done ? null : phase,
             UpdatedAt = updated,
+            Model = model,
         };
     }
 
@@ -437,6 +440,7 @@ public static partial class SessionScanner
                         Children = inner.Nodes,
                         Omitted = inner.Omitted,
                         OmittedRunning = inner.OmittedRunning,
+                        Model = kid.Model,
                     });
                 }
                 path.Remove(session.SessionId);
@@ -722,6 +726,7 @@ public static partial class SessionScanner
         TaskNodeState state;
         DateTimeOffset? updated;
         PhaseReading? phase = null;
+        string? model = null;
         if (view.Failed.TryGetValue(agent.Id, out var failed))
         {
             state = TaskNodeState.Error;
@@ -737,6 +742,7 @@ public static partial class SessionScanner
             if (!File.Exists(wire)) return null;
             phase = AgentPhaseClassifier.Classify(TriggerTool.Kimi, wire, now);
             var (turn, modified) = ReadTurn(wire, SessionTurnState.Kimi, p => TailLines(p));
+            model = ResolveKimiModel(turn.Model);
             updated = turn.ActivityDate is { } stamp && stamp > modified ? stamp : modified;
             state = NodeStateOf(turn, updated.Value, phase, now);
             // 开着的回合里还有没回答的批准或问题：在等用户。
@@ -749,6 +755,7 @@ public static partial class SessionScanner
             AgentType = type,
             Phase = state is TaskNodeState.Done ? null : phase,
             UpdatedAt = updated,
+            Model = model,
         };
     }
 
@@ -788,6 +795,7 @@ public static partial class SessionScanner
                     Children = inner.Nodes,
                     Omitted = inner.Omitted,
                     OmittedRunning = inner.OmittedRunning,
+                    Model = turn.Model,
                 });
             }
             var top = TaskTrees.Trim(all, notParsed);

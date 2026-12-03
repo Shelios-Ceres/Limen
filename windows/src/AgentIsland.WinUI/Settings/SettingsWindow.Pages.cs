@@ -101,6 +101,12 @@ internal sealed partial class SettingsWindow
         body.Children.Add(Card(L10n.Tr("Character lines"),
             L10n.Tr("A character speaks up in a bubble when a session is done, asks you something, needs your approval or hits an error"),
             "\uE8BD", Toggle(store.SpeechBubbles, on => store.SpeechBubbles = on)));
+        var routing = Combo(new[] { L10n.Tr("By model"), L10n.Tr("By host") },
+            store.PetRoutingMode == PetRoutingMode.ByModel ? 0 : 1,
+            index => store.PetRoutingMode = index == 0 ? PetRoutingMode.ByModel : PetRoutingMode.ByHost);
+        body.Children.Add(Card(L10n.Tr("Pet routing"),
+            L10n.Tr("Drive each character by the model running in a session, or by the host agent app"),
+            "\uE8F1", routing));
 
         body.Children.Add(Section(L10n.Tr("Placement")));
         var edge = Combo(new[] { L10n.Tr("Right edge"), L10n.Tr("Left edge") }, store.Side == DrawerSide.Right ? 0 : 1,
@@ -135,6 +141,7 @@ internal sealed partial class SettingsWindow
         // The drawer's menu docks it and locks it too.
         void ShowPlacement()
         {
+            routing.SelectedIndex = store.PetRoutingMode == PetRoutingMode.ByModel ? 0 : 1;
             edge.SelectedIndex = store.Side == DrawerSide.Right ? 0 : 1;
             lockToggle.IsOn = store.Locked;
             center.IsEnabled = !store.Locked;

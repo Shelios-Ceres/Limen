@@ -42,6 +42,9 @@ public sealed record StatusTaskRow(string Id, StatusRowKind Kind, int Depth, str
 
     /// “+N 个对话”这一行：被收起的对话里有几个在等你、出错、在跑，面板头的汇总要算上它们。
     public StatusTally Hidden { get; init; }
+
+    /// 跨宿主路由来源微标（例如 "via AGY"）；同宿主或 ByHost 模式为 null。
+    public string? SourceBadge { get; init; }
 }
 
 /// 缓存率和速度，已经按 §4.3 判断过能显示的部分：CachePercent 是向下取整的 0–100，Speed 是写好的 tok/s
@@ -105,11 +108,14 @@ public static class StatusTaskRows
     /// （SessionMetricsStore.Snapshot），这里不读文件；只在跑的主对话上显示，等你、出错的不显示。
     public static IReadOnlyList<StatusTaskRow> Build(
         IEnumerable<ScannedSession> sessions, IReadOnlyDictionary<string, PhaseReading> phases, DateTimeOffset now, bool pixel,
-        IReadOnlyDictionary<string, SessionMetrics>? metrics = null)
+        IReadOnlyDictionary<string, SessionMetrics>? metrics = null,
+        DisplayProvider? targetCharacter = null,
+        PetRoutingMode routingMode = PetRoutingMode.ByHost)
     {
         var latest = ActivityMonitor.LatestSessions(sessions).ToList();
+        var canonicalTarget = targetCharacter?.Character();
         var mains = latest
-            .Select(session => Main(session, phases.TryGetValue(session.Id, out var reading) ? reading : null, now))
+            .Select(session => Main(session, phases.TryGetValue(session.Id, out var reading) ? reading : null, now, canonicalTarget, routingMode))
             .OfType<MainTask>()
             .Select(main => metrics is not null && main.Row.State == StatusTaskState.Running
                 && metrics.TryGetValue(main.Session.Id, out var own) && StatusMetrics.From(own, now) is { } shown
@@ -184,8 +190,11 @@ public static class StatusTaskRows
     private sealed record MainTask(ScannedSession Session, StatusTaskRow Row);
 
     /// 主对话一行：D4，主对话一轮做完算“等你回复”；出错和做完的留 15 分钟；有未读消息的算等你。
-    private static MainTask? Main(ScannedSession session, PhaseReading? reading, DateTimeOffset now)
+    private static MainTask? Main(
+        ScannedSession session, PhaseReading? reading, DateTimeOffset now,
+        DisplayProvider? targetCharacter, PetRoutingMode routingMode)
     {
+        var badge = SourceBadgeFor(session, targetCharacter, routingMode);
         var prompt = session.PendingPrompt ?? reading;
         var phase = AgentPhases.Combine(session.Status, prompt, session.TurnFailed);
         var ended = now - session.Modified > EndedShownFor;
@@ -196,19 +205,19 @@ public static class StatusTaskRows
                 state = StatusTaskState.NeedsYou;
                 break;
             case AgentPhase.Failed or AgentPhase.AuthRequired:
-                if (ended) return session.UnreadMail.Count > 0 ? Mail(session) : null;
+                if (ended) return session.UnreadMail.Count > 0 ? Mail(session, badge) : null;
                 state = StatusTaskState.Error;
                 break;
             case AgentPhase.NetworkTrouble:
-                if (session.TurnEnded && ended) return session.UnreadMail.Count > 0 ? Mail(session) : null;
+                if (session.TurnEnded && ended) return session.UnreadMail.Count > 0 ? Mail(session, badge) : null;
                 state = StatusTaskState.Error;
                 break;
             case AgentPhase.Finished:
-                if (ended) return session.UnreadMail.Count > 0 ? Mail(session) : null;
+                if (ended) return session.UnreadMail.Count > 0 ? Mail(session, badge) : null;
                 state = StatusTaskState.NeedsYou;
                 break;
             case AgentPhase.Idle:
-                return session.UnreadMail.Count > 0 ? Mail(session) : null;
+                return session.UnreadMail.Count > 0 ? Mail(session, badge) : null;
             default:
                 state = StatusTaskState.Running;
                 break;
@@ -218,16 +227,25 @@ public static class StatusTaskRows
         {
             Activity = Full(phase),
             Object = string.IsNullOrWhiteSpace(detail) ? null : detail,
+            SourceBadge = badge,
         });
     }
 
-    private static MainTask Mail(ScannedSession session)
+    private static string? SourceBadgeFor(ScannedSession session, DisplayProvider? targetCharacter, PetRoutingMode routingMode) =>
+        routingMode == PetRoutingMode.ByModel
+        && targetCharacter is { } target
+        && session.Tool.ToDisplayProvider().Character() != target
+            ? ModelFamilyRouter.HostBadge(session.Tool)
+            : null;
+
+    private static MainTask Mail(ScannedSession session, string? badge)
     {
         var count = session.UnreadMail.Count;
         return new MainTask(session, new StatusTaskRow(session.Id, StatusRowKind.Task, 0, MainName(session.Label), StatusTaskState.NeedsYou,
             L10n.Tr("Mail (short)"))
         {
             Activity = count > 1 ? L10n.TrFormat("{0} new messages", count) : L10n.Tr("New mail"),
+            SourceBadge = badge,
         });
     }
 
@@ -483,7 +501,7 @@ public static class StatusTaskRows
         {
             key.Append(row.Id).Append('|').Append((int)row.Kind).Append('|').Append(row.Depth.ToString(CultureInfo.InvariantCulture))
                 .Append('|').Append(row.Name).Append('|').Append((int)row.State).Append('|').Append(row.Word)
-                .Append('|').Append(row.Activity).Append('|').Append(row.Object)
+                .Append('|').Append(row.Activity).Append('|').Append(row.Object).Append('|').Append(row.SourceBadge)
                 // 只记有没有缓存率、有没有速度，不记数字：数字每 5 秒变一次，由卡原地更新，不重建。
                 .Append('|').Append(row.Metrics?.CachePercent is not null ? 'c' : '-').Append(row.Metrics?.Speed is not null ? 's' : '-')
                 .Append('\n');
