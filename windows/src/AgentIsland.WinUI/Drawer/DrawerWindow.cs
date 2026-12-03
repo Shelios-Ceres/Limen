@@ -291,8 +291,9 @@ internal sealed partial class DrawerWindow : Window
         }
 
         Watch(ProviderVisibilityStore.Shared, Layout);
-        Watch(DrawerStore.Shared, () =>
+        _subscriptions.Watch(DrawerStore.Shared, (_, e) => _queue.TryEnqueue(() =>
         {
+            if (_closed) return;
             ApplyTheme();
             ApplyLooks();
             ApplyLock();
@@ -300,19 +301,23 @@ internal sealed partial class DrawerWindow : Window
             var modeChanged = _routingMode != DrawerStore.Shared.PetRoutingMode;
             _routingMode = DrawerStore.Shared.PetRoutingMode;
             Layout();
-            if (modeChanged)
+            if (modeChanged || e.PropertyName == DrawerStore.ModelVisibilityProperty)
             {
                 Poll();
                 RefreshCard();
             }
-        });
+        }));
         Watch(IslandTargetDisplayStore.Shared, Layout);
         ActivityMonitor.Shared.SessionEventsRaised += OnSessionEvents;
         _subscriptions.Add(() => ActivityMonitor.Shared.SessionEventsRaised -= OnSessionEvents);
         // An open card lists what waits; its bot's phase and count can stay put while that list changes.
         ActivityMonitor.Shared.WaitingChanged += RefreshCard;
         _subscriptions.Add(() => ActivityMonitor.Shared.WaitingChanged -= RefreshCard);
-        Watch(UsageStore.Shared, RefreshCard);
+        Watch(UsageStore.Shared, () =>
+        {
+            if (RosterNeedsRelayout()) Layout();
+            RefreshCard();
+        });
         // 每次扫描后：子任务的状态和“刚完成”的到期都不会改角色的 phase，卡要自己跟上；
         // ByModel 模式下有新模型宠物入场或退场时同步触发布局更新。
         Watch(ActivityMonitor.Shared, () =>
@@ -320,8 +325,20 @@ internal sealed partial class DrawerWindow : Window
             if (RosterNeedsRelayout()) Layout();
             RefreshCard();
         });
-        Watch(KimiUsageStore.Shared, RefreshCard);
-        Watch(AntigravityUsageStore.Shared, RefreshCard);
+        Watch(KimiUsageStore.Shared, () =>
+        {
+            if (RosterNeedsRelayout()) Layout();
+            RefreshCard();
+        });
+        Watch(AntigravityUsageStore.Shared, () =>
+        {
+            if (RosterNeedsRelayout())
+            {
+                Layout();
+                Poll();
+            }
+            RefreshCard();
+        });
         Watch(QuotaDisplayModeStore.Shared, RefreshCard);
         Watch(TokenCountModeStore.Shared, RefreshCard);
         Watch(CostStore.Shared, RefreshCard);

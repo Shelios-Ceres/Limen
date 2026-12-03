@@ -28,6 +28,9 @@ public sealed class DrawerStore : INotifyPropertyChanged
     private const string OffsetKey = "AgentIsland.drawer.offset";
     private const string ShownKey = "AgentIsland.drawer.shown";
     private const string HiddenKey = "AgentIsland.drawer.hidden";
+    private const string ModelPinnedKey = "AgentIsland.drawer.modelPinned";
+    private const string ModelHiddenKey = "AgentIsland.drawer.modelHidden";
+    internal const string ModelVisibilityProperty = "ModelVisibility";
     private const string LookKeyPrefix = "AgentIsland.drawer.look.";
     private const string FrameRateKey = "AgentIsland.drawer.fps";
     private const string SaveBatteryKey = "AgentIsland.drawer.saveBattery";
@@ -44,6 +47,8 @@ public sealed class DrawerStore : INotifyPropertyChanged
     private double _offset;
     private HashSet<string> _shown;
     private HashSet<string> _hidden;
+    private HashSet<string> _modelPinned;
+    private HashSet<string> _modelHidden;
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -53,6 +58,8 @@ public sealed class DrawerStore : INotifyPropertyChanged
         _offset = Math.Clamp(Preferences.Get<double?>(OffsetKey) ?? 0.5, 0, 1);
         _shown = new HashSet<string>(Preferences.Get<List<string>?>(ShownKey) ?? new List<string>());
         _hidden = new HashSet<string>(Preferences.Get<List<string>?>(HiddenKey) ?? new List<string>());
+        _modelPinned = new HashSet<string>(Preferences.Get<List<string>?>(ModelPinnedKey) ?? new List<string>());
+        _modelHidden = new HashSet<string>(Preferences.Get<List<string>?>(ModelHiddenKey) ?? new List<string>());
     }
 
     public DrawerSide Side
@@ -105,23 +112,110 @@ public sealed class DrawerStore : INotifyPropertyChanged
 
     public void SetShown(DisplayProvider provider, bool shown)
     {
-        var raw = provider.RawValue();
+        var raw = provider.Character().RawValue();
         lock (_visibilityGate)
         {
             if (shown)
             {
                 _hidden.Remove(raw);
                 _shown.Add(raw);
+                if (_modelHidden.Remove(raw)) Preferences.Set(ModelHiddenKey, _modelHidden.OrderBy(v => v).ToList());
             }
             else
             {
                 _shown.Remove(raw);
                 _hidden.Add(raw);
+                if (_modelPinned.Remove(raw)) Preferences.Set(ModelPinnedKey, _modelPinned.OrderBy(v => v).ToList());
             }
             Preferences.Set(ShownKey, _shown.OrderBy(v => v).ToList());
             Preferences.Set(HiddenKey, _hidden.OrderBy(v => v).ToList());
         }
         Raise(nameof(IsShown));
+    }
+
+    /// 用户在 ByModel 模式下手动固定显示的模型槽位（独立于原生宿主探针闸门）。
+    public bool IsModelPinned(DisplayProvider provider)
+    {
+        lock (_visibilityGate) return _modelPinned.Contains(provider.Character().RawValue());
+    }
+
+    /// 用户在 ByModel 模式下手动隐藏的模型槽位（含原生隐藏）。
+    public bool IsModelHidden(DisplayProvider provider)
+    {
+        var raw = provider.Character().RawValue();
+        lock (_visibilityGate) return _modelHidden.Contains(raw) || _hidden.Contains(raw);
+    }
+
+    /// ByModel 模式下在抽屉右键菜单切换模型显隐：
+    /// - 当原生宿主未安装（nativeDetected == false）时，仅更新独立的 modelPinned / modelHidden，
+    ///   绝不把未安装宿主写入 _shown，确保 ProviderVisibilityStore.IsShown 恒为 false、0 触发探针；
+    /// - 当原生宿主已安装时，同步更新原生 _shown / _hidden 与模型显隐偏好。
+    public void SetModelShown(DisplayProvider provider, bool shown, bool nativeDetected)
+    {
+        var raw = provider.Character().RawValue();
+        var nativeChanged = false;
+        lock (_visibilityGate)
+        {
+            if (!nativeDetected)
+            {
+                // 未安装原生宿主绝不能留在 _shown：无论隐藏还是固定，先清除历史可能残留的脏 _shown，
+                // 防止同时残留 _shown + _hidden 时移除 _hidden 反向把 ProviderVisibilityStore.IsShown 翻为 true。
+                if (_shown.Remove(raw))
+                {
+                    Preferences.Set(ShownKey, _shown.OrderBy(v => v).ToList());
+                    nativeChanged = true;
+                }
+                if (shown)
+                {
+                    _modelHidden.Remove(raw);
+                    _modelPinned.Add(raw);
+                    // 清除历史可能残留的原生隐藏标记，但绝不加入 _shown（未安装宿主 IsShown 恒为 false）。
+                    if (_hidden.Remove(raw)) Preferences.Set(HiddenKey, _hidden.OrderBy(v => v).ToList());
+                }
+                else
+                {
+                    _modelPinned.Remove(raw);
+                    _modelHidden.Add(raw);
+                }
+                Preferences.Set(ModelPinnedKey, _modelPinned.OrderBy(v => v).ToList());
+                Preferences.Set(ModelHiddenKey, _modelHidden.OrderBy(v => v).ToList());
+            }
+            else
+            {
+                if (shown)
+                {
+                    _modelHidden.Remove(raw);
+                    _modelPinned.Remove(raw);
+                    _hidden.Remove(raw);
+                    _shown.Add(raw);
+                }
+                else
+                {
+                    _modelPinned.Remove(raw);
+                    _modelHidden.Add(raw);
+                    _shown.Remove(raw);
+                    _hidden.Add(raw);
+                }
+                Preferences.Set(ModelPinnedKey, _modelPinned.OrderBy(v => v).ToList());
+                Preferences.Set(ModelHiddenKey, _modelHidden.OrderBy(v => v).ToList());
+                Preferences.Set(ShownKey, _shown.OrderBy(v => v).ToList());
+                Preferences.Set(HiddenKey, _hidden.OrderBy(v => v).ToList());
+                nativeChanged = true;
+            }
+        }
+        if (nativeChanged) Raise(nameof(IsShown));
+        Raise(ModelVisibilityProperty);
+    }
+
+    internal void ReloadVisibilityFromPreferencesForTests()
+    {
+        lock (_visibilityGate)
+        {
+            _shown = new HashSet<string>(Preferences.Get<List<string>?>(ShownKey) ?? new List<string>());
+            _hidden = new HashSet<string>(Preferences.Get<List<string>?>(HiddenKey) ?? new List<string>());
+            _modelPinned = new HashSet<string>(Preferences.Get<List<string>?>(ModelPinnedKey) ?? new List<string>());
+            _modelHidden = new HashSet<string>(Preferences.Get<List<string>?>(ModelHiddenKey) ?? new List<string>());
+        }
     }
 
     /// Frame-rate ceiling for busy characters: 60 by default; 0 follows the

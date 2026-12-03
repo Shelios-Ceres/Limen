@@ -7,7 +7,7 @@ namespace AgentIsland.Model;
 /// builds its own colour type from them.
 public static class ProviderIdentity
 {
-    /// The short product name: drawer rows, Settings, chips.
+    /// The short product name: host labels, Settings, macOS bridge.
     public static string DisplayName(DisplayProvider provider) => provider switch
     {
         DisplayProvider.Claude => "Claude",
@@ -21,6 +21,29 @@ public static class ProviderIdentity
     };
 
     public static string DisplayName(TriggerTool tool) => DisplayName(tool.ToDisplayProvider());
+
+    /// Model-family display name used on model-first surfaces (HoverCard, drawer menu, tray).
+    public static string ModelDisplayName(DisplayProvider provider) => provider switch
+    {
+        DisplayProvider.Antigravity => "Gemini",
+        DisplayProvider.Claude => "Claude",
+        DisplayProvider.Codex => "GPT",
+        DisplayProvider.Kimi => "Kimi",
+        DisplayProvider.DeepSeek => "DeepSeek",
+        DisplayProvider.Grok or DisplayProvider.Cursor => "Grok",
+        _ => "Claude",
+    };
+
+    public static string ModelDisplayName(TriggerTool tool) => ModelDisplayName(tool.ToDisplayProvider());
+
+    /// Host application display name for provenance tags and quota pool labels.
+    public static string HostDisplayName(DisplayProvider provider) => DisplayName(provider);
+
+    public static string HostDisplayName(TriggerTool tool) => DisplayName(tool);
+
+    /// Character title for the active routing mode: model family in ByModel, host name in ByHost.
+    public static string CharacterDisplayName(DisplayProvider provider, PetRoutingMode mode) =>
+        mode == PetRoutingMode.ByHost ? HostDisplayName(provider) : ModelDisplayName(provider);
 
     /// Brand accent. Grok's steel and Cursor's bone are near-white: on light
     /// surfaces use the ink stand-ins the UI themes define.

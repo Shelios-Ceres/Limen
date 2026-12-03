@@ -61,14 +61,15 @@ internal sealed partial class DrawerWindow
         if (_cardBot is null || _cardBot.Provider == provider.Character()) RefreshCard();
     }
 
-    /// 卡上显示的：任务列表、紧凑额度、警告和 token。应用不在时头部右侧写它为什么不在。
+    /// 卡上显示的：任务列表、多源紧凑额度、警告和 token。应用不在时头部右侧写它为什么不在。
     private StatusCard CardFor(Bot bot, CharacterTheme theme)
     {
         var mode = DrawerStore.Shared.PetRoutingMode;
         var card = StatusCards.For(bot.Provider, bot.Phase, bot.Detail, bot.Running) with
         {
+            Name = ProviderIdentity.CharacterDisplayName(bot.Provider, mode),
             TaskRows = TasksFor(bot, theme, mode),
-            Quota = StatusTaskRows.Quota(bot.Provider),
+            Quota = StatusTaskRows.Quota(bot.Provider, mode),
             Loading = !ActivityMonitor.Shared.HasScanned,
             Warnings = AgentReports.Warnings(bot.Provider),
             Away = bot.Rest is { } rest ? RestDetail(rest, bot.Provider) : null,
@@ -104,18 +105,20 @@ internal sealed partial class DrawerWindow
             SessionMetricsStore.Shared.Snapshot(), bot.Provider, mode);
     }
 
-    /// 全员卡的面板：默认钉 Claude 的额度（D3，悬停某个角色时会换成它的单角色卡，那里有它自己的额度），
+    /// 全员卡的面板：智能选取当前钉住额度池（优先有活跃会话且有有效池的模型，否则取首个已就绪有效池），
     /// 底部一行是所有检测到的角色（含收起、隐藏的）的 token 合计（D2）。
-    private HoverCardPanel PanelFor(IEnumerable<Bot> bots)
+    private HoverCardPanel PanelFor(IReadOnlyList<Bot> bots, IReadOnlyList<(StatusCard Card, uint Swatch)> sections)
     {
-        var shown = bots.ToList();
-        var pinned = shown.Any(b => b.Provider == DisplayProvider.Claude)
-            && ProviderVisibilityStore.Shared.IsCharacterDetected(DisplayProvider.Claude)
-            ? StatusTaskRows.Quota(DisplayProvider.Claude)
-            : null;
+        var mode = DrawerStore.Shared.PetRoutingMode;
+        var candidates = bots.Zip(sections, (bot, section) => (
+            section.Card.Provider,
+            HasActiveSession: section.Card.TaskRows.Count > 0 || bot.Running > 0 || bot.Phase != AgentPhase.Idle,
+            section.Card.Quota));
+        var picked = StatusTaskRows.PickPinnedPanelQuota(candidates, mode);
         var total = StatusTaskRows.Total(_bots.Select(b => StatusTaskRows.Totals(b.Provider)), TokenCountModeStore.Shared.Mode, DateTimeOffset.Now);
-        var pinnedSwatch = Brand.Readable(DrawerLooks.Swatch(DisplayProvider.Claude, _theme), Brand.IsDark());
-        return new HoverCardPanel(pinned, ProviderIdentity.DisplayName(DisplayProvider.Claude), total, pinnedSwatch);
+        if (picked is null) return new HoverCardPanel(null, "", total, 0);
+        var pinnedSwatch = Brand.Readable(DrawerLooks.Swatch(picked.Provider, _theme), Brand.IsDark());
+        return new HoverCardPanel(picked.Quota, picked.Label, total, pinnedSwatch);
     }
 
     private void ShowCard()
@@ -130,7 +133,7 @@ internal sealed partial class DrawerWindow
         var height = WindowHeightDip(_bots.Count(b => b.Visible));
         var anchor = _cardBot?.Bounds ?? new Rect(InnerInset, height / 2 - BotSize / 2, BotSize, BotSize);
         _card.Show(sections, pixel, DrawerStore.Shared.Side == DrawerSide.Right, anchor,
-            CardArea(), _reducedMotion, _cardBot is null ? PanelFor(bots) : null);
+            CardArea(), _reducedMotion, _cardBot is null ? PanelFor(bots, sections) : null);
     }
 
     /// Where the card may go: the screen's work area, or with

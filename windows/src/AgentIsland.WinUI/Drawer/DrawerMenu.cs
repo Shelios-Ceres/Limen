@@ -24,9 +24,10 @@ internal static class DrawerMenu
     {
         var pixel = Looks.Pixel;
         var dark = Brand.IsDark();
+        var mode = DrawerStore.Shared.PetRoutingMode;
         var mark = pixel ? null : await Brand.MarkAsync(provider, dark);
         var menu = new MenuFlyout();
-        var title = new MenuFlyoutItem { Text = ProviderIdentity.DisplayName(provider) };
+        var title = new MenuFlyoutItem { Text = ProviderIdentity.CharacterDisplayName(provider, mode) };
         title.Click += (_, _) => SettingsWindow.Open(provider);
         if (pixel)
         {
@@ -43,13 +44,31 @@ internal static class DrawerMenu
         menu.Items.Add(new MenuFlyoutSeparator());
         if (LookMenu(provider, pixel, scale) is { } looks) menu.Items.Add(looks);
 
-        // Hiding one takes it out of the menus and Usage & cost as well.
-        var shownMenu = new MenuFlyoutSubItem { Text = L10n.Tr("Shown agents"), Icon = MenuHost.Glyph("\uE890") };
+        // ByModel 下显示模型名并使用独立的模型槽位显隐偏好，严禁把未安装原生宿主的 ProviderVisibilityStore.IsShown 翻 true。
+        var shownMenu = new MenuFlyoutSubItem
+        {
+            Text = L10n.Tr(mode == PetRoutingMode.ByModel ? "Shown models" : "Shown agents"),
+            Icon = MenuHost.Glyph("\uE890"),
+        };
         foreach (var (other, on) in DrawerVisibility.Switches(requestedVisibility))
         {
-            var item = new ToggleMenuFlyoutItem { Text = ProviderIdentity.DisplayName(other), IsChecked = on };
+            var item = new ToggleMenuFlyoutItem
+            {
+                Text = ProviderIdentity.CharacterDisplayName(other, mode),
+                IsChecked = on,
+            };
             AutomationProperties.SetAutomationId(item, $"Drawer.Show.{other.RawValue()}");
-            item.Click += (_, _) => ProviderVisibilityStore.Shared.SetShown(other, item.IsChecked);
+            item.Click += (_, _) =>
+            {
+                if (mode == PetRoutingMode.ByModel)
+                {
+                    DrawerStore.Shared.SetModelShown(other, item.IsChecked, ProviderVisibilityStore.Shared.IsCharacterDetected(other));
+                }
+                else
+                {
+                    ProviderVisibilityStore.Shared.SetShown(other, item.IsChecked);
+                }
+            };
             shownMenu.Items.Add(item);
         }
         menu.Items.Add(shownMenu);

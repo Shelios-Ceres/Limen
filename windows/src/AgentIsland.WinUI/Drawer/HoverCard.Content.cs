@@ -262,24 +262,29 @@ internal sealed partial class HoverCard
         return element.DesiredSize.Width;
     }
 
-    /// The plan as a small chip in the agent's tint, like the Settings
-    /// badge: an 18-DIP pill, square on the pixel panel.
-    private static Border PlanChip(string plan, uint swatch, bool pixel)
+    /// The plan as a small chip in the agent's tint, shown on quota source headers
+    /// (sunk from the card's title Head so the title stays clean).
+    private static Border PlanChip(string plan, uint swatch, bool pixel, bool compact = false)
     {
         var ink = Brand.Rgb(swatch);
+        var height = pixel ? double.NaN : compact ? 16 : 18;
+        var radius = pixel ? 0 : compact ? 8 : 9;
+        var pad = pixel
+            ? new Thickness(compact ? PixelPlate.Cell : PixelPlate.Cell * 2, 0, compact ? PixelPlate.Cell : PixelPlate.Cell * 2, 0)
+            : new Thickness(compact ? 5 : 7, 0, compact ? 5 : 7, 0);
         return new Border
         {
             Background = new SolidColorBrush(pixel ? Windows.UI.Color.FromArgb((byte)(_dark ? 0x40 : 0x2E), ink.R, ink.G, ink.B) : ClassicTokens.Tint(ink, _dark)),
-            CornerRadius = new CornerRadius(pixel ? 0 : 9),
-            Height = pixel ? double.NaN : 18,
-            Padding = pixel ? new Thickness(PixelPlate.Cell * 2, 0, PixelPlate.Cell * 2, 0) : new Thickness(7, 0, 7, 0),
+            CornerRadius = new CornerRadius(radius),
+            Height = height,
+            Padding = pad,
             HorizontalAlignment = HorizontalAlignment.Left,
             VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock
             {
                 Text = plan,
-                FontSize = 10,
-                LineHeight = 14,
+                FontSize = compact ? 9 : 10,
+                LineHeight = pixel ? 0 : (compact ? 12 : 14),
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 CharacterSpacing = 40,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -288,7 +293,7 @@ internal sealed partial class HoverCard
         };
     }
 
-    /// 一个 agent 的分段：头部一行（头像、名字、套餐，右边是精简状态或“空闲”），单角色卡紧接眉栏电池槽，
+    /// 一个模型的分段：头部一行（头像、纯模型名，右边是精简状态或“空闲”），单角色卡紧接眉栏电池槽（支持多源自适应堆叠），
     /// 再接任务列表、警告，单角色卡再加 token 行。
     private UIElement Section(StatusCard card, uint swatch, bool pixel, bool single, double column, Dictionary<string, StatusTaskState> states)
     {
@@ -296,7 +301,7 @@ internal sealed partial class HoverCard
         var indent = pixel ? 14.0 : 24.0;
         var panel = new StackPanel();
         panel.Children.Add(Head(card, swatch, pixel, column));
-        if (single && card.Quota is { Windows.Count: > 0 } own)
+        if (single && card.Quota is { Sources.Count: > 0 } own)
         {
             panel.Children.Add(QuotaBrow(own, swatch, pixel));
         }
@@ -316,8 +321,8 @@ internal sealed partial class HoverCard
         return panel;
     }
 
-    /// 头部一行。左侧为头像、名字与套餐 chip；右侧显示精简状态（无任务时为“空闲”/应用不在，有任务时为最紧急汇总）。
-    /// 放不下时先去掉套餐 chip，仍放不下则省略右侧状态词。
+    /// 头部一行。左侧为头像与纯模型名（Plan Chip 已下沉至对应额度来源池头）；
+    /// 右侧显示精简状态（无任务时为“空闲”/应用不在，有任务时为最紧急汇总）。
     private FrameworkElement Head(StatusCard card, uint swatch, bool pixel, double column)
     {
         var who = new StackPanel { Orientation = Orientation.Horizontal };
@@ -342,13 +347,6 @@ internal sealed partial class HoverCard
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
         });
-        Border? chip = null;
-        if (card.Plan is { Length: > 0 } plan)
-        {
-            chip = PlanChip(plan, swatch, pixel);
-            chip.Margin = new Thickness(6, 0, 0, 0);
-            who.Children.Add(chip);
-        }
         FrameworkElement? right = null;
         if (card.TaskRows.Count > 0)
         {
@@ -370,7 +368,6 @@ internal sealed partial class HoverCard
         Faced(who);
         Faced(right);
         bool Fits() => Wide(who) + 8 + Wide(right) <= column;
-        if (!Fits() && chip is not null) who.Children.Remove(chip);
         if (!Fits())
         {
             // 有任务汇总空间不足时省略；离线原因 / Idle 只要剩宽 >= 24 DIP 就保留并在 1* 列内截断显示。
@@ -382,88 +379,159 @@ internal sealed partial class HoverCard
         return head;
     }
 
-    /// 供 Classic M4 Refresh 动画把整块眉栏电池槽当作原子元素比对与平滑淡入/淡出（Grid 原生支持 CornerRadius/Padding/Background 且非密封）。
+    /// 供 Classic M4 Refresh 动画把整块眉栏电池槽（含多源自适应堆叠）当作唯一原子元素比对与平滑淡入/淡出
+    /// （Grid 原生支持 CornerRadius/Padding/Background 且非密封）。
     private sealed class QuotaBrowPlate : Grid
     {
         public string Signature { get; set; } = "";
     }
 
-    /// 眉栏电池槽：柔和浅底条内双列等宽排布 5h / Wk 两个窗口（1 个窗口时左对齐占第 0 列）。
-    private static QuotaBrowPlate QuotaBrow(StatusQuota quota, uint swatch, bool pixel, Thickness? margin = null)
+    /// 眉栏电池槽（方案 C 自适应堆叠）：
+    /// - 单一原生直属源省略来源小标题行（+0 DIP），保持紧凑满宽双电池；
+    /// - 跨宿主共享池或多源堆叠时，每个来源块上方渲染紧凑来源小标题行（左 1* SourceLabel + 右 Auto 下沉 PlanChip），
+    ///   多来源块间保留 8 DIP（Pixel 偶数 2-DIP）间距与细微分隔线，电池条 100% 沿用满尺寸（Pixel 68×14 / Classic 65.5×14）；
+    /// - 所有来源块均包裹在同一个外层 QuotaBrowPlate 内以守住 Classic M4 原子交换不变量。
+    private static QuotaBrowPlate QuotaBrow(StatusQuota quota, uint swatch, bool pixel, Thickness? margin = null, bool allowHeaders = true)
     {
         var stripColor = pixel
             ? Brand.Rgb(_dark ? 0x262731u : 0xF4EFE3u)
             : Brand.Rgb(_dark ? 0x32333Bu : 0xF4F5F8u);
         var plate = new QuotaBrowPlate
         {
-            ColumnSpacing = pixel ? 8 : 10,
             Margin = margin ?? new Thickness(0, 8, 0, 0),
             Padding = pixel ? new Thickness(6, 6, 6, 6) : new Thickness(9, 6, 9, 6),
             CornerRadius = new CornerRadius(pixel ? 0 : 6),
             Background = new SolidColorBrush(stripColor),
         };
-        plate.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        plate.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        var count = Math.Min(2, quota.Windows.Count);
+        var sources = quota.Sources;
+        var showHeaders = allowHeaders && quota.ShowsSourceHeaders;
         var ink = Brand.Rgb(swatch);
         var sig = new StringBuilder();
-        sig.Append(swatch.ToString(CultureInfo.InvariantCulture)).Append('|').Append(quota.Stale ? '1' : '0');
-        for (var i = 0; i < count; i++)
+        sig.Append(swatch.ToString(CultureInfo.InvariantCulture))
+            .Append('|').Append(showHeaders ? 'H' : 'h')
+            .Append('|').Append(sources.Count.ToString(CultureInfo.InvariantCulture));
+
+        var stack = new StackPanel();
+        for (var s = 0; s < sources.Count; s++)
         {
-            var window = quota.Windows[i];
-            var ratio = window.DisplayRatio;
-            sig.Append('|').Append(window.Label)
-                .Append(':').Append(window.Value)
-                .Append(':').Append(ratio is { } r && double.IsFinite(r)
-                    ? Math.Round(Math.Clamp(r, 0, 1), 3).ToString("0.000", CultureInfo.InvariantCulture)
-                    : "null")
-                .Append(':').Append(window.Warn ? '1' : '0')
-                .Append(':').Append(window.Used is null ? '1' : '0');
+            var source = sources[s];
+            sig.Append('#').Append(source.PoolId)
+                .Append('|').Append(source.SourceLabel)
+                .Append('|').Append(source.IsNativeDirect ? '1' : '0')
+                .Append('|').Append(source.Plan ?? "")
+                .Append('|').Append(source.Stale ? '1' : '0');
 
-            var cell = new Grid { ColumnSpacing = pixel ? 4 : 5 };
-            cell.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            cell.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            cell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-            var label = new TextBlock
+            if (s > 0)
             {
-                Text = window.Label,
-                FontSize = 11,
-                Foreground = Res<Brush>("TextFillColorTertiaryBrush"),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            FrameworkElement battery;
-            if (pixel)
-            {
-                var px = new PixelBattery(10);
-                px.Set(ratio, ink, window.Warn, _dark, quota.Stale);
-                battery = px;
+                // 多来源块间 8 DIP（上下各 4 DIP，Pixel 保持偶数 2-DIP 格）间距 + 细微分隔线。
+                stack.Children.Add(new Rectangle
+                {
+                    Height = pixel ? PixelPlate.Cell : 1,
+                    Fill = Res<Brush>("DividerStrokeColorDefaultBrush"),
+                    Opacity = pixel ? 0.55 : 0.65,
+                    Margin = new Thickness(0, 4, 0, 4),
+                });
             }
-            else
-            {
-                var cl = new ClassicBattery();
-                cl.Set(ratio, ink, window.Warn, _dark, quota.Stale);
-                battery = cl;
-            }
-            var value = new TextBlock
-            {
-                Text = window.Value,
-                FontSize = 11,
-                Foreground = window.Warn ? Ink("Critical")
-                    : Res<Brush>(quota.Stale || window.Used is null ? "TextFillColorTertiaryBrush" : "TextFillColorSecondaryBrush"),
-                FontWeight = window.Warn && !pixel ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Center,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            };
 
-            Place(cell, label, 0, 0);
-            Place(cell, battery, 0, 1);
-            Place(cell, value, 0, 2);
-            Place(plate, cell, 0, i);
+            if (showHeaders)
+            {
+                var header = new Grid
+                {
+                    ColumnSpacing = 6,
+                    Margin = new Thickness(0, 0, 0, 4),
+                };
+                header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var sourceText = new TextBlock
+                {
+                    Text = source.SourceLabel,
+                    FontSize = 10,
+                    FontWeight = pixel ? Microsoft.UI.Text.FontWeights.Normal : Microsoft.UI.Text.FontWeights.SemiBold,
+                    Foreground = Res<Brush>(source.Stale ? "TextFillColorTertiaryBrush" : "TextFillColorSecondaryBrush"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    TextWrapping = TextWrapping.NoWrap,
+                    MaxLines = 1,
+                };
+                Place(header, sourceText, 0, 0);
+
+                if (source.Plan is { Length: > 0 } plan)
+                {
+                    var chip = PlanChip(plan, swatch, pixel, compact: true);
+                    chip.HorizontalAlignment = HorizontalAlignment.Right;
+                    if (source.Stale) chip.Opacity = 0.65;
+                    Place(header, chip, 0, 1);
+                }
+
+                stack.Children.Add(header);
+            }
+
+            var row = new Grid { ColumnSpacing = pixel ? 8 : 10 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+            var count = Math.Min(2, source.Windows.Count);
+            for (var i = 0; i < count; i++)
+            {
+                var window = source.Windows[i];
+                var ratio = window.DisplayRatio;
+                sig.Append('|').Append(window.Label)
+                    .Append(':').Append(window.Value)
+                    .Append(':').Append(ratio is { } r && double.IsFinite(r)
+                        ? Math.Round(Math.Clamp(r, 0, 1), 3).ToString("0.000", CultureInfo.InvariantCulture)
+                        : "null")
+                    .Append(':').Append(window.Warn ? '1' : '0')
+                    .Append(':').Append(window.Used is null ? '1' : '0');
+
+                var cell = new Grid { ColumnSpacing = pixel ? 4 : 5 };
+                cell.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                cell.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                cell.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+                var label = new TextBlock
+                {
+                    Text = window.Label,
+                    FontSize = 11,
+                    Foreground = Res<Brush>("TextFillColorTertiaryBrush"),
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                FrameworkElement battery;
+                if (pixel)
+                {
+                    var px = new PixelBattery(10);
+                    px.Set(ratio, ink, window.Warn, _dark, source.Stale);
+                    battery = px;
+                }
+                else
+                {
+                    var cl = new ClassicBattery();
+                    cl.Set(ratio, ink, window.Warn, _dark, source.Stale);
+                    battery = cl;
+                }
+                var value = new TextBlock
+                {
+                    Text = window.Value,
+                    FontSize = 11,
+                    Foreground = window.Warn ? Ink("Critical")
+                        : Res<Brush>(source.Stale || window.Used is null ? "TextFillColorTertiaryBrush" : "TextFillColorSecondaryBrush"),
+                    FontWeight = window.Warn && !pixel ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal,
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                };
+
+                Place(cell, label, 0, 0);
+                Place(cell, battery, 0, 1);
+                Place(cell, value, 0, 2);
+                Place(row, cell, 0, i);
+            }
+
+            stack.Children.Add(row);
         }
 
+        plate.Children.Add(stack);
         plate.Signature = sig.ToString();
         return plate;
     }
@@ -492,7 +560,7 @@ internal sealed partial class HoverCard
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var left = Summary(false);
-        if (panel.Pinned is { Windows.Count: > 0 })
+        if (panel.Pinned is { Sources.Count: > 0 })
         {
             var right = Faced(Caption(panel.PinnedName, "TextFillColorTertiaryBrush"));
             if (Wide(left) + 8 + Wide(right) > width) left = Summary(true);
@@ -505,12 +573,13 @@ internal sealed partial class HoverCard
 
         var container = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
         container.Children.Add(row);
-        if (panel.Pinned is { Windows.Count: > 0 } pinned)
+        if (panel.Pinned is { Sources.Count: > 0 } pinned)
         {
             var pinnedSwatch = panel.PinnedSwatch != 0
                 ? panel.PinnedSwatch
                 : Brand.Readable(DrawerLooks.Swatch(DisplayProvider.Claude, request.Pixel ? CharacterTheme.Pixel : CharacterTheme.Classic), _dark);
-            var brow = QuotaBrow(pinned, pinnedSwatch, request.Pixel, new Thickness(0, 6, 0, 0));
+            // 面板头第一行右侧已标出对应模型/池标签，电池槽不再重复画来源小标题行。
+            var brow = QuotaBrow(pinned, pinnedSwatch, request.Pixel, new Thickness(0, 6, 0, 0), allowHeaders: false);
             brow.Width = width;
             brow.MaxWidth = width;
             brow.HorizontalAlignment = HorizontalAlignment.Left;

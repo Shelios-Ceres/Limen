@@ -30,15 +30,19 @@ internal sealed partial class DrawerWindow
     private Dictionary<DisplayProvider, bool> PlannedRequestedVisibility()
     {
         var visibility = ProviderVisibilityStore.Shared;
-        var mode = DrawerStore.Shared.PetRoutingMode;
+        var store = DrawerStore.Shared;
+        var mode = store.PetRoutingMode;
+        var quotaInput = mode == PetRoutingMode.ByModel ? QuotaPoolInput.FromStores() : null;
         return RoutedActivity.VisibleCharacters(
             _bots.Select(b => b.Provider),
             mode,
             visibility.IsShown,
-            visibility.IsHidden,
+            mode == PetRoutingMode.ByModel ? store.IsModelHidden : visibility.IsHidden,
             ActivityMonitor.Shared.Sessions,
             _presence,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow,
+            quotaInput is null ? null : p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
+            mode == PetRoutingMode.ByModel ? store.IsModelPinned : null);
     }
 
     private List<Bot> PlannedVisibleBots()

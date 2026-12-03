@@ -105,11 +105,15 @@ internal sealed partial class HoverCardPreview
             var shown = QuotaDisplayModeStore.DisplayValue(used, remaining) / 100.0;
             return new StatusMeter(L10n.Tr(label), $"{Math.Round(shown * 100):0}%", shown, used);
         }
-        return StatusTaskRows.QuotaOf(new[]
+        var raw = StatusTaskRows.QuotaOf(new[]
         {
             Meter("5h", fiveHours),
             Meter("Week", 0.61),
         }, stale: false);
+        return raw is null ? null : StatusQuota.FromSources(new[]
+        {
+            new StatusQuotaSource(QuotaPoolIds.Claude, "Claude", IsNativeDirect: true, raw.Windows, Stale: false, Plan: "MAX"),
+        });
     }
 
     private static ScannedSession Conversation(string id, string title, ActivityState status, TriggerTool tool = TriggerTool.Claude) =>
@@ -194,7 +198,7 @@ internal sealed partial class HoverCardPreview
             Rows(_pixel, new[] { (session, AgentPhase.Writing, (string?)null) }), ClaudeQuota(), 1_200_000, 38_400_000);
     }
 
-    private StatusCard AllCodex() => Card(DisplayProvider.Codex, "Codex", "PLUS",
+    private StatusCard AllCodex() => Card(DisplayProvider.Codex, ProviderIdentity.ModelDisplayName(DisplayProvider.Codex), "PLUS",
         Rows(_pixel, new[]
         {
             (Conversation("c1", "修 Sparkle 发版脚本", ActivityState.Working, TriggerTool.Codex)

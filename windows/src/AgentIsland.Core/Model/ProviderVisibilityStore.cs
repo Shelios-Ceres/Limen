@@ -28,7 +28,12 @@ public sealed class ProviderVisibilityStore : INotifyPropertyChanged
         {
             _detected[provider] = Probe(provider);
         }
-        DrawerStore.Shared.PropertyChanged += (_, _) => Raise();
+        DrawerStore.Shared.PropertyChanged += (_, e) =>
+        {
+            // 模型抽屉显隐偏好（未安装宿主固定/隐藏）严格与原生宿主探针隔离，不惊动 UsageStore。
+            if (e.PropertyName == DrawerStore.ModelVisibilityProperty) return;
+            Raise();
+        };
     }
 
     /// CLI or login footprint on this machine.

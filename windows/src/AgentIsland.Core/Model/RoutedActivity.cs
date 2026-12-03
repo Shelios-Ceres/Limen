@@ -29,7 +29,24 @@ public static class RoutedActivity
         Func<DisplayProvider, bool> isHidden,
         IEnumerable<ScannedSession> sessions,
         IReadOnlyDictionary<TriggerTool, AgentPresence> presence,
-        DateTimeOffset? now = null)
+        DateTimeOffset? now = null) =>
+        VisibleCharacters(providers, mode, isNativeShown, isHidden, sessions, presence, now,
+            hasLinkedQuotaPool: null, isModelPinned: null);
+
+    /// Model-First 抽屉显现规则（严格解耦宿主探针）：
+    /// ByModel 下，任意 HasCharacter() 模型槽位满足：
+    ///   !isHidden && (原生宿主已安装显示 || 有活跃/1h 余热会话 || 有可用跨宿主额度池如 AGY 3P || 用户手动固定)
+    /// 即在抽屉常驻显示；ProviderVisibilityStore.IsShown / IsDetected 绝不被触碰。
+    public static Dictionary<DisplayProvider, bool> VisibleCharacters(
+        IEnumerable<DisplayProvider> providers,
+        PetRoutingMode mode,
+        Func<DisplayProvider, bool> isNativeShown,
+        Func<DisplayProvider, bool> isHidden,
+        IEnumerable<ScannedSession> sessions,
+        IReadOnlyDictionary<TriggerTool, AgentPresence> presence,
+        DateTimeOffset? now,
+        Func<DisplayProvider, bool>? hasLinkedQuotaPool,
+        Func<DisplayProvider, bool>? isModelPinned = null)
     {
         var requested = new Dictionary<DisplayProvider, bool>();
         HashSet<DisplayProvider>? routedActive = null;
@@ -53,8 +70,11 @@ public static class RoutedActivity
                 continue;
             }
             var nativeShown = isNativeShown(provider);
-            var dynamicShown = !isHidden(provider) && routedActive!.Contains(provider);
-            requested[provider] = nativeShown || dynamicShown;
+            var hidden = isHidden(provider);
+            var linkedQuota = hasLinkedQuotaPool?.Invoke(provider) ?? false;
+            var pinned = isModelPinned?.Invoke(provider) ?? false;
+            var dynamicShown = !hidden && (routedActive!.Contains(provider) || linkedQuota || pinned);
+            requested[provider] = (!hidden && nativeShown) || dynamicShown;
         }
         return requested;
     }
@@ -68,9 +88,31 @@ public static class RoutedActivity
         PetRoutingMode mode,
         IEnumerable<ScannedSession> sessions,
         IReadOnlyDictionary<TriggerTool, AgentPresence> presence,
-        DateTimeOffset? now = null)
+        DateTimeOffset? now = null) =>
+        Away(character, mode, sessions, presence, now,
+            hasLinkedQuotaPool: null, isNativeDetected: null, isModelPinned: null);
+
+    /// 扩展版 Away：ByModel 下，未安装原生宿主但因关联跨宿主额度池（如 AGY 3P）或用户固定常驻抽屉的
+    /// 模型宠物，空闲时呈现正常 Idle（返回 null），绝不被原生 AgentPresence 压睡或显示 "App closed"。
+    public static AgentPresence? Away(
+        DisplayProvider character,
+        PetRoutingMode mode,
+        IEnumerable<ScannedSession> sessions,
+        IReadOnlyDictionary<TriggerTool, AgentPresence> presence,
+        DateTimeOffset? now,
+        Func<DisplayProvider, bool>? hasLinkedQuotaPool,
+        Func<DisplayProvider, bool>? isNativeDetected = null,
+        Func<DisplayProvider, bool>? isModelPinned = null)
     {
         var canonical = character.Character();
+        if (mode == PetRoutingMode.ByModel
+            && isNativeDetected is not null
+            && !isNativeDetected(canonical)
+            && ((hasLinkedQuotaPool?.Invoke(canonical) ?? false) || (isModelPinned?.Invoke(canonical) ?? false)))
+        {
+            return null;
+        }
+
         var tools = new HashSet<TriggerTool>();
         if (canonical == DisplayProvider.Grok)
         {
@@ -219,22 +261,34 @@ public static class RoutedActivity
 
     /// Applies cross-host noise suppression to a StatusCard so uninstalled or unauthenticated
     /// native hosts never attach misleading quota errors, stale warnings or login prompts to
-    /// cross-host routed conversations.
+    /// cross-host routed conversations — while ALWAYS preserving valid cross-host quota pools
+    /// (such as AGY 3P attached to Claude / GPT cards).
     public static StatusCard SanitizeCardForRouting(
         StatusCard card,
         PetRoutingMode mode,
         bool nativeDetected)
     {
-        if (!ShouldSuppressNativeQuotaNoise(mode, card.TaskRows, nativeDetected, card.Quota))
+        if (mode != PetRoutingMode.ByModel) return card;
+
+        var nativeSources = card.Quota?.Sources.Where(s => s.IsNativeDirect).ToList() ?? new List<StatusQuotaSource>();
+        var crossHostSources = card.Quota?.Sources.Where(s => !s.IsNativeDirect && s.HasReading).ToList() ?? new List<StatusQuotaSource>();
+        var nativeQuotaOnly = StatusQuota.FromSources(nativeSources);
+
+        if (!ShouldSuppressNativeQuotaNoise(mode, card.TaskRows, nativeDetected, nativeQuotaOnly))
             return card;
+
+        var preservedQuota = StatusQuota.FromSources(crossHostSources);
+        // Stage 3 extension point: once CostStore aggregates per-model Tokens across hosts,
+        // pass model-attributed Tokens here even when nativeDetected == false.
+        var tokens = nativeDetected ? card.Tokens : null;
 
         return card with
         {
-            Quota = null,
+            Quota = preservedQuota,
             Plan = null,
             Warnings = Array.Empty<string>(),
             Note = Array.Empty<StatusPhrase>(),
-            Tokens = nativeDetected ? card.Tokens : null,
+            Tokens = tokens,
         };
     }
 
@@ -257,7 +311,7 @@ public static class RoutedActivity
     }
 
     private static bool HasValidQuota(StatusQuota? quota) =>
-        quota is not null && !quota.Stale && quota.Windows.Any(w => w.Used is not null);
+        quota is not null && !quota.Stale && quota.Windows.Any(w => w.Used is { } u && double.IsFinite(u));
 
     private static bool IsSessionPresentForRouting(
         ScannedSession session,

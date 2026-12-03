@@ -234,12 +234,18 @@ internal sealed partial class DrawerWindow
     private AgentPresence? Away(Bot bot)
     {
         if (DebugRest) return AgentPresence.Minimized;
+        var store = DrawerStore.Shared;
+        var mode = store.PetRoutingMode;
+        var quotaInput = mode == PetRoutingMode.ByModel ? QuotaPoolInput.FromStores() : null;
         return RoutedActivity.Away(
             bot.Provider,
-            DrawerStore.Shared.PetRoutingMode,
+            mode,
             ActivityMonitor.Shared.Sessions,
             _presence,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow,
+            quotaInput is null ? null : p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
+            ProviderVisibilityStore.Shared.IsCharacterDetected,
+            mode == PetRoutingMode.ByModel ? store.IsModelPinned : null);
     }
 
     /// Why a character rests, in words; Grok's shared character names its apps.

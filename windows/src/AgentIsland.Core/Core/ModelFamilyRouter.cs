@@ -92,6 +92,10 @@ public static class ModelFamilyRouter
             || value.StartsWith("moonshot-", StringComparison.Ordinal)
             || value.StartsWith("moonshot_", StringComparison.Ordinal)
             || value.StartsWith("k2", StringComparison.Ordinal)
+            || value == "k3"
+            || value.StartsWith("k3-", StringComparison.Ordinal)
+            || value.StartsWith("k3.", StringComparison.Ordinal)
+            || value.StartsWith("k3_", StringComparison.Ordinal)
             || value.StartsWith("k3d1", StringComparison.Ordinal))
         {
             return DisplayProvider.Kimi;

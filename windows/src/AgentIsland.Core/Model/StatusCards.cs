@@ -188,9 +188,78 @@ public static class StatusCards
         };
     }
 
-    /// 托盘提示里的用量：卡上第一条额度线的数字。
-    public static string? TrayFigure(IReadOnlyList<StatusMeter> meters) =>
-        meters is [{ Used: { } used }, ..] ? $"{Formatting.PercentInt(used)}%" : null;
+    /// 托盘提示里的用量：卡上第一条额度线的展示百分比（遵循 QuotaDisplayModeStore 剩余/已用口径）。
+    public static string? TrayFigure(IReadOnlyList<StatusMeter> meters)
+    {
+        if (meters is not [{ Used: { } used } first, ..] || !double.IsFinite(used)) return null;
+        var ratio = first.Shown is { } shown && double.IsFinite(shown) ? shown : used;
+        return $"{Formatting.PercentInt(ratio)}%";
+    }
+
+    /// 单个物理额度池的托盘百分比：按指定 Remaining/Used 口径取首个有效窗口。
+    public static string? TrayFigure(StatusQuotaSource source, bool showsRemaining)
+    {
+        foreach (var window in source.Windows)
+        {
+            if (window.Used is { } used && double.IsFinite(used))
+            {
+                var pct = QuotaDisplayModeStore.DisplayValue(used, showsRemaining);
+                return $"{Math.Round(pct, MidpointRounding.AwayFromZero).ToString("0", CultureInfo.InvariantCulture)}%";
+            }
+        }
+        return null;
+    }
+
+    /// 托盘 Tooltip 拼装：按物理 PoolId 去重（AGY 3P 最多出现一次），对齐 Remaining/Used 口径，
+    /// 并严格控制在 Windows 托盘 127 字符上限内。
+    public static string BuildTrayTooltip(
+        IEnumerable<(DisplayProvider Provider, StatusQuota? Quota)> visibleModels,
+        ActivityState worst,
+        bool showsRemaining,
+        PetRoutingMode mode)
+    {
+        var seenPools = new HashSet<string>(StringComparer.Ordinal);
+        var parts = new List<string>();
+        foreach (var (provider, quota) in visibleModels)
+        {
+            if (quota is null) continue;
+            foreach (var source in quota.Sources)
+            {
+                var dedupKey = source.PoolId == "default"
+                    ? $"default:{provider.Character().RawValue()}"
+                    : source.PoolId;
+                if (!seenPools.Add(dedupKey)) continue;
+                if (TrayFigure(source, showsRemaining) is not { } figure) continue;
+                var label = TrayPoolLabel(provider, source, mode);
+                parts.Add($"{label} {figure}");
+            }
+        }
+        var status = worst switch
+        {
+            ActivityState.AuthRequired => L10n.Tr("Needs attention"),
+            ActivityState.NetworkTrouble => L10n.Tr("Network trouble"),
+            ActivityState.NeedsYou => L10n.Tr("Your turn"),
+            ActivityState.Working => L10n.Tr("Running"),
+            _ => null,
+        };
+        var text = "Limen"
+            + (status is null ? "" : " · " + status)
+            + (parts.Count == 0 ? "" : "\n" + string.Join(" · ", parts));
+        // The shell caps tooltips at 127 characters.
+        return text.Length <= 127 ? text : text[..126] + "…";
+    }
+
+    private static string TrayPoolLabel(DisplayProvider provider, StatusQuotaSource source, PetRoutingMode mode) => source.PoolId switch
+    {
+        QuotaPoolIds.AgyGemini => ProviderIdentity.CharacterDisplayName(DisplayProvider.Antigravity, mode),
+        QuotaPoolIds.AgyThirdParty => "AGY 3P",
+        QuotaPoolIds.Claude => "Claude",
+        QuotaPoolIds.Codex => "Codex",
+        QuotaPoolIds.Kimi => "Kimi",
+        _ => string.IsNullOrWhiteSpace(source.SourceLabel)
+            ? ProviderIdentity.CharacterDisplayName(provider, mode)
+            : source.SourceLabel,
+    };
 
     /// One window as the card shows it. Numbers kept through a failed refresh
     /// or a closed app still show until their observed window ends. A window

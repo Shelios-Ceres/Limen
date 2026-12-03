@@ -23,15 +23,25 @@ internal static class HoverCardContentKey
             Add(quota is not null);
             if (quota is null) return;
             Add(quota.Stale);
-            Add(quota.Windows.Count);
-            foreach (var window in quota.Windows)
+            Add(quota.ShowsSourceHeaders);
+            Add(quota.Sources.Count);
+            foreach (var source in quota.Sources)
             {
-                var ratio = window.DisplayRatio;
-                Add(window.Label);
-                Add(window.Value);
-                Add(ratio is { } r ? Math.Round(r, 3) : -1);
-                Add(window.Used is null);
-                Add(window.Warn);
+                Add(source.PoolId);
+                Add(source.SourceLabel);
+                Add(source.IsNativeDirect);
+                Add(source.Plan);
+                Add(source.Stale);
+                Add(source.Windows.Count);
+                foreach (var window in source.Windows)
+                {
+                    var ratio = window.DisplayRatio;
+                    Add(window.Label);
+                    Add(window.Value);
+                    Add(ratio is { } r ? Math.Round(r, 3) : -1);
+                    Add(window.Used is null);
+                    Add(window.Warn);
+                }
             }
         }
         void Tokens(StatusTokens? tokens)

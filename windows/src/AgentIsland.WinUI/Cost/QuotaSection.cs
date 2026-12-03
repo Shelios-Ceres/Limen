@@ -113,7 +113,7 @@ internal sealed class QuotaSection : IDisposable
             {
                 _view.Children.Add(new TextBlock
                 {
-                    Text = L10n.Tr("No quota to show yet. Claude, Codex and Kimi show theirs here once detected and synced."),
+                    Text = L10n.Tr("No quota to show yet. Claude, Codex, Kimi and Antigravity show theirs here once detected and synced."),
                     TextWrapping = TextWrapping.Wrap,
                     Foreground = Res<Brush>("TextFillColorSecondaryBrush"),
                 });
