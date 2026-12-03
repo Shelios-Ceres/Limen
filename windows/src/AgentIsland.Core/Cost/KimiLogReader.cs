@@ -167,6 +167,20 @@ public static class KimiLogReader
         _ => provider.Trim(),
     };
 
+    /// External model-family routing aliases from Kimi Code's [models.*] config tables.
+    /// Never reads [providers] tables or API keys.
+    public static IReadOnlyDictionary<string, string> RoutedModels()
+    {
+        try
+        {
+            return RoutedModels(ReadConfig());
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
     private static IReadOnlyDictionary<string, string> ProviderModels()
     {
         try

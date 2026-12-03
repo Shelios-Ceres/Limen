@@ -57,8 +57,8 @@ internal sealed partial class SettingsWindow
         Directory.CreateDirectory(directory);
         foreach (var page in Enum.GetValues<Page>())
         {
-            if (page != Page.Agents || focus is null) window.SelectPage(page);
-            if (page == Page.Agents && focus is { } provider) window.Focus(provider, animate: false);
+            if (page != Page.Models || focus is null) window.SelectPage(page);
+            if (page == Page.Models && focus is { } provider) window.Focus(provider, animate: false);
             await Task.Delay(1500);
             if (window.Content is { } content) await Shell.Snapshot.SaveAsync(content, Path.Combine(directory, $"settings-{page}.png"));
             if (window._scroll.Content is UIElement body) await Shell.Snapshot.SaveAsync(body, Path.Combine(directory, $"settings-{page}-full.png"));
@@ -122,10 +122,10 @@ internal sealed partial class SettingsWindow
         if (Below<ToggleSwitch>(page) is { } toggle) await States(toggle, "toggle");
         if (Below<ComboBox>(page) is { } combo) await States(combo, "combo");
 
-        // An agent card's arrow, and the card in hand (M11).
-        window.SelectPage(Page.Agents);
+        // A model card's arrow, and the card in hand (M11).
+        window.SelectPage(Page.Models);
         await Task.Delay(1500);
-        if (window._agents.Values.FirstOrDefault(agent => agent.Down.IsEnabled) is { } first && window._agentList is { } list)
+        if (window._models.Values.FirstOrDefault(model => model.Down.IsEnabled) is { } first && window._modelList is { } list)
         {
             await States(first.Down, "icon-button", first.Expander);
             first.Hold(1);

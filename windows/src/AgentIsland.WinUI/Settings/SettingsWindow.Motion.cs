@@ -216,15 +216,15 @@ internal sealed partial class SettingsWindow
     /// rebuilds the page.
     private void Rearrange()
     {
-        if (_page != Page.Agents || !AppWindow.IsVisible || _drag is not null) return;
-        var lineup = AgentLineup();
+        if (_page != Page.Models || !AppWindow.IsVisible || _drag is not null) return;
+        var lineup = ModelLineup();
         var key = LineupKey(lineup);
         if (key == _lineupKey) return;
         var moving = _moving;
         var dropped = _dropped;
         _moving = null;
         _dropped = false;
-        if (_agentList is not { } list || lineup.Count != _cards.Count || lineup.Any(entry => !_cards.ContainsKey(entry.Provider)))
+        if (_modelList is not { } list || lineup.Count != _cards.Count || lineup.Any(entry => !_cards.ContainsKey(entry.Provider)))
         {
             Rebuild();
             return;
@@ -240,7 +240,7 @@ internal sealed partial class SettingsWindow
         for (var i = 0; i < lineup.Count; i++)
         {
             var (provider, shown) = lineup[i];
-            _agents[provider].Place(i, shownCount, shown);
+            _models[provider].Place(i, shownCount, shown);
         }
         _lineup = lineup;
         _lineupKey = key;
@@ -267,18 +267,21 @@ internal sealed partial class SettingsWindow
         }
     }
 
-    /// The Agents page anew, at once; the scroll and the open cards stay as
+    /// The Models page anew, at once; the scroll and the open cards stay as
     /// they were.
     private void Rebuild()
     {
         var offset = _scroll.VerticalOffset;
-        var open = _agents.Where(pair => pair.Value.Expander.IsExpanded).Select(pair => pair.Key).ToList();
-        Show(Page.Agents, keepOffset: true);
+        var open = _models.Where(pair => pair.Value.Expander.IsExpanded).Select(pair => pair.Key).ToList();
+        Show(Page.Models, keepOffset: true);
         foreach (var provider in open)
         {
-            if (_agents.TryGetValue(provider, out var section)) section.Expander.IsExpanded = true;
+            if (_models.TryGetValue(provider, out var section)) section.Expander.IsExpanded = true;
         }
-        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () => _scroll.ChangeView(null, offset, null, disableAnimation: true));
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            if (_page == Page.Models && AppWindow.IsVisible) _scroll.ChangeView(null, offset, null, disableAnimation: true);
+        });
     }
 
     /// Where a card stands as seen: its place in the list and any glide or
@@ -295,7 +298,7 @@ internal sealed partial class SettingsWindow
     private void Glide(Dictionary<DisplayProvider, double> before, DisplayProvider? acted, bool drop = false)
     {
         var lead = acted is { } chosen && _cards.ContainsKey(chosen) ? chosen : (DisplayProvider?)null;
-        var hand = lead is { } inHand ? _agents[inHand] : null;
+        var hand = lead is { } inHand ? _models[inHand] : null;
         UIElement? held = null;
         var lift = 0.0;
         var moves = new List<(UIElement Card, double From)>();
@@ -309,7 +312,7 @@ internal sealed partial class SettingsWindow
                 lift = drop ? hand!.Shifted : 0;
                 from += lift;
             }
-            else _agents[provider].Hold(0);
+            else _models[provider].Hold(0);
             card.Translation = Vector3.Zero;
             Canvas.SetZIndex(card, 0);
             if (Math.Abs(from) >= 0.5 || provider == lead && drop) moves.Add((card, from));
@@ -387,19 +390,19 @@ internal sealed partial class SettingsWindow
     /// A shown card follows the pointer by its grip, in hand over the others,
     /// while they make room around where it would go; let go, the list takes
     /// the new order and the card settles into its place (M11).
-    private void HookDrag(AgentSection section, DisplayProvider provider)
+    private void HookDrag(ModelSection section, DisplayProvider provider)
     {
         var grip = section.Grip;
         grip.PointerPressed += (_, e) =>
         {
-            if (_drag is not null || _agentList is not { } list || !e.GetCurrentPoint(grip).Properties.IsLeftButtonPressed) return;
+            if (_drag is not null || _modelList is not { } list || !e.GetCurrentPoint(grip).Properties.IsLeftButtonPressed) return;
             if (!_lineup.Any(entry => entry.Provider == provider && entry.Shown) || !grip.CapturePointer(e.Pointer)) return;
             Take(provider, e.GetCurrentPoint(list).Position.Y);
             e.Handled = true;
         };
         grip.PointerMoved += (_, e) =>
         {
-            if (_drag is not { } drag || drag.Provider != provider || _agentList is not { } list) return;
+            if (_drag is not { } drag || drag.Provider != provider || _modelList is not { } list) return;
             DragTo(drag, e.GetCurrentPoint(list).Position.Y - drag.Start);
             KeepInView(e.GetCurrentPoint(_scroll).Position.Y);
             e.Handled = true;
@@ -421,7 +424,7 @@ internal sealed partial class SettingsWindow
     /// in over 83 ms. Reduced: the look at once, no lift.
     private void Take(DisplayProvider provider, double start)
     {
-        if (_agentList is not { } list) return;
+        if (_modelList is not { } list) return;
         // A glide in flight lands first, so the places are the cards' own.
         _regroup?.Stop();
         _regroup = null;
@@ -429,13 +432,13 @@ internal sealed partial class SettingsWindow
         {
             card.Translation = Vector3.Zero;
             Canvas.SetZIndex(card, 0);
-            _agents[each].Hold(0);
+            _models[each].Hold(0);
         }
         list.UpdateLayout();
         var order = _lineup.Where(entry => entry.Shown).Select(entry => entry.Provider).ToList();
         var drag = _drag = new Drag(provider, _cards[provider], start, order, Slots(order));
         Canvas.SetZIndex(drag.Card, 1);
-        var hand = _agents[provider];
+        var hand = _models[provider];
         if (Motion.ReducedMotion)
         {
             hand.Hold(1);
@@ -465,7 +468,7 @@ internal sealed partial class SettingsWindow
     {
         var dy = _pixel ? Motion.Cell(drag.Dy) : drag.Dy;
         drag.Card.Translation = new Vector3(0, (float)(dy - drag.Lift), 0);
-        _agents[drag.Provider].Shift(drag.Lift);
+        _models[drag.Provider].Shift(drag.Lift);
     }
 
     /// The card in hand at dy from where it was taken; past another card's
@@ -582,19 +585,19 @@ internal sealed partial class SettingsWindow
         _arrive = null;
         _following?.Invoke();
         animate &= !Motion.ReducedMotion;
-        if (_page == Page.Agents)
+        if (_page == Page.Models)
         {
             Arrive(provider, animate);
             return;
         }
         if (animate) _switched = () => Arrive(provider, animate: true);
-        SelectPage(Page.Agents);
+        SelectPage(Page.Models);
         if (!animate) Arrive(provider, animate: false);
     }
 
     private void Arrive(DisplayProvider provider, bool animate)
     {
-        if (!_agents.TryGetValue(provider, out var section)) return;
+        if (!_models.TryGetValue(provider, out var section)) return;
         var expander = section.Expander;
         Control lit = expander;
         if (!animate)
@@ -603,6 +606,7 @@ internal sealed partial class SettingsWindow
             // After the opened rows lay out, or the scroll falls short.
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
             {
+                if (!expander.IsLoaded || _page != Page.Models || !AppWindow.IsVisible) return;
                 var (inView, target) = Place(expander);
                 var offset = Reveal(expander, inView ? _scroll.VerticalOffset : target);
                 if (Math.Abs(offset - _scroll.VerticalOffset) >= 0.5) _scroll.ChangeView(null, offset, null, disableAnimation: true);

@@ -21,9 +21,10 @@ internal sealed partial class SettingsWindow : Window
 {
     private enum Page
     {
-        Agents,
-        Drawer,
+        Models,
+        Sources,
         Usage,
+        Drawer,
         General,
     }
 
@@ -50,7 +51,9 @@ internal sealed partial class SettingsWindow : Window
 
     private ScrollViewer _scroll = null!;
 
-    private readonly Dictionary<DisplayProvider, AgentSection> _agents = new();
+    private readonly Dictionary<DisplayProvider, ModelSection> _models = new();
+
+    private readonly Dictionary<DisplayProvider, SourceSection> _sources = new();
 
     private readonly Shell.Subscriptions _subscriptions = new();
 
@@ -67,9 +70,16 @@ internal sealed partial class SettingsWindow : Window
     /// On the Usage & cost page, where the drawer's and the tray's menus go.
     public static void OpenUsage() => Open(null, Page.Usage);
 
+    private static Page ParseSavedPage(string? raw) => raw switch
+    {
+        "Agents" => Page.Models,
+        _ when Enum.TryParse<Page>(raw, out var saved) => saved,
+        _ => Page.Models,
+    };
+
     private static void Open(DisplayProvider? focus, Page? page)
     {
-        // A window already on screen moves to the agent (M19) or the page
+        // A window already on screen moves to the model (M19) or the page
         // (M8); one that is appearing opens with them ready.
         var onScreen = _shared is { AppWindow.IsVisible: true };
         // A closed window was only hidden (Chrome.HideOnClose): it comes back
@@ -77,7 +87,7 @@ internal sealed partial class SettingsWindow : Window
         if (_shared is { AppWindow.IsVisible: false } hidden)
         {
             if (page is { } chosen) hidden._page = chosen;
-            else if (focus is not null) hidden._page = Page.Agents;
+            else if (focus is not null) hidden._page = Page.Models;
             if (hidden._shellStale || hidden._shellSignature != hidden.CurrentShellSignature())
             {
                 hidden.Build();
@@ -94,8 +104,8 @@ internal sealed partial class SettingsWindow : Window
             hidden._dirty = true;
             hidden._tick.Start();
         }
-        _shared ??= new SettingsWindow(page);
-        // Cursor's settings are part of Grok's.
+        _shared ??= new SettingsWindow(page ?? (focus is not null ? Page.Models : null));
+        // Cursor shares Grok's model-family pet slot.
         if (focus is { } provider) _shared.Focus(provider.Character(), animate: onScreen);
         else if (page is { } next) _shared.SelectPage(next);
         Shell.Chrome.Show(_shared);
@@ -113,17 +123,24 @@ internal sealed partial class SettingsWindow : Window
 
     private SettingsWindow(Page? page = null)
     {
-        _page = page ?? (Enum.TryParse<Page>(Preferences.Get<string?>(PageKey), out var saved) ? saved : Page.Agents);
+        _page = page ?? ParseSavedPage(Preferences.Get<string?>(PageKey));
         Build();
         // The other character style brings the other look.
-        PropertyChangedEventHandler look = (_, e) =>
+        PropertyChangedEventHandler drawerChanged = (_, e) =>
         {
             if (e.PropertyName == nameof(DrawerStore.Theme) && Shell.Looks.Pixel != _pixel) DispatcherQueue.TryEnqueue(Relocalize);
-            // A picked look changes an agent's face and colour on its card.
+            // A picked look changes a model's face and colour on its card.
             if (e.PropertyName == nameof(DrawerStore.LookId)) _dirty = true;
+            // Probe-isolated model visibility / order changes rearrange the Models page directly
+            // without requiring ProviderVisibilityStore to fire.
+            if (e.PropertyName is DrawerStore.ModelVisibilityProperty or nameof(DrawerStore.Order) or nameof(DrawerStore.IsShown))
+            {
+                _dirty = true;
+                DispatcherQueue.TryEnqueue(Rearrange);
+            }
         };
-        _subscriptions.Watch(DrawerStore.Shared, look);
-        // Hiding, showing or reordering an agent rearranges the Agents page.
+        _subscriptions.Watch(DrawerStore.Shared, drawerChanged);
+        // Host detection or visibility changes rearrange the Models page and refresh Sources.
         PropertyChangedEventHandler regroup = (_, _) => DispatcherQueue.TryEnqueue(Rearrange);
         _subscriptions.Watch(ProviderVisibilityStore.Shared, regroup);
 
@@ -146,7 +163,7 @@ internal sealed partial class SettingsWindow : Window
         // opens again.
         Shell.Chrome.HideOnClose(this, ClearPageContent);
         _subscriptions.Add(() => FollowDrawerStore(null));
-        _subscriptions.Add(EndCostPage);
+        _subscriptions.Add(DisposePageSections);
         Closed += (_, _) =>
         {
             ClearPageContent();
@@ -159,22 +176,32 @@ internal sealed partial class SettingsWindow : Window
         (Shell.Looks.Pixel, Shell.Brand.IsDark(), new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast,
             L10n.IsChinese, Platform.Win32.GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)));
 
+    /// 对称释放所有页面级控件（含 LookRow 计时器、SourceSection spinner、CostPage、QuotaSection）
+    /// 并清空页面强引用，确保 5 页切换与隐藏关窗零泄漏。
+    private void DisposePageSections()
+    {
+        foreach (var model in _models.Values) model.Dispose();
+        _models.Clear();
+        foreach (var source in _sources.Values) source.Dispose();
+        _sources.Clear();
+        _cards.Clear();
+        _modelList = null;
+        _lineup = Array.Empty<(DisplayProvider, bool)>();
+        _lineupKey = "";
+        _drag = null;
+        _about = null;
+        EndCostPage();
+    }
+
     /// 隐藏或关闭窗口时停掉所有计时器与动效，并释放页面级强引用，避免后台持有整棵页面树。
     private void ClearPageContent()
     {
         _tick.Stop();
         StopMotions();
         FollowDrawerStore(null);
-        _agents.Clear();
-        _cards.Clear();
-        _agentList = null;
-        _lineup = Array.Empty<(DisplayProvider, bool)>();
-        _lineupKey = "";
-        _drag = null;
+        DisposePageSections();
         _body = null;
-        _about = null;
         _waiting = null;
-        EndCostPage();
         if (_scroll is not null) _scroll.Content = null;
         Drawer.LookPreviews.Release();
     }
@@ -184,6 +211,8 @@ internal sealed partial class SettingsWindow : Window
     private void Build()
     {
         StopMotions();
+        FollowDrawerStore(null);
+        DisposePageSections();
         var title = "Limen — " + L10n.Tr("Settings");
         var root = Content is null
             ? Shell.Chrome.Apply(this, title, 980, 720, 720, 520, Rescaled)
@@ -196,9 +225,10 @@ internal sealed partial class SettingsWindow : Window
         _scroll = PageScroller();
         var pages = new[]
         {
-            (Page.Agents, "Agents", "\uE99A"),
-            (Page.Drawer, "Drawer", "\uE7F4"),
+            (Page.Models, "Models", "\uE99A"),
+            (Page.Sources, "Sources", "\uE8A7"),
             (Page.Usage, "Usage & cost", "\uE9D2"),
+            (Page.Drawer, "Drawer", "\uE7F4"),
             (Page.General, "General", "\uE713"),
         };
         Shell.Chrome.SetBody(root, Pages(pages));
@@ -284,15 +314,27 @@ internal sealed partial class SettingsWindow : Window
 
     private void Tick()
     {
-        if (_page != Page.Agents) return;
-        // Reports read a few small files (Codex's account); the clock-driven
-        // "synced" captions refresh every fifth second.
-        if (_dirty || ++_ticks % 5 == 0)
+        if (_page == Page.Models)
         {
-            _dirty = false;
-            foreach (var (provider, section) in _agents) section.Update(AgentReports.For(provider));
+            if (_dirty || ++_ticks % 5 == 0)
+            {
+                _dirty = false;
+                foreach (var section in _models.Values) section.Update();
+            }
+            else
+            {
+                foreach (var section in _models.Values) section.UpdateActivity();
+            }
+            return;
         }
-        foreach (var section in _agents.Values) section.UpdateActivity();
+        if (_page == Page.Sources)
+        {
+            if (_dirty || ++_ticks % 5 == 0)
+            {
+                _dirty = false;
+                foreach (var (provider, section) in _sources) section.Update(AgentReports.ForHost(provider));
+            }
+        }
     }
 
     private void Show(Page page, bool keepOffset = false)
@@ -311,25 +353,21 @@ internal sealed partial class SettingsWindow : Window
         FollowDrawerStore(null);
         _page = page;
         Preferences.Set(PageKey, page.ToString());
-        _agents.Clear();
-        _cards.Clear();
-        _agentList = null;
-        _lineup = Array.Empty<(DisplayProvider, bool)>();
-        _lineupKey = "";
-        _drag = null;
-        _about = null;
-        EndCostPage();
+        DisposePageSections();
         var body = new StackPanel { Spacing = CardGap, MaxWidth = 1000, Padding = new Thickness(40, 28, 40, 40) };
         switch (page)
         {
-            case Page.Agents:
-                BuildAgents(body);
+            case Page.Models:
+                BuildModels(body);
                 break;
-            case Page.Drawer:
-                BuildDrawer(body);
+            case Page.Sources:
+                BuildSources(body);
                 break;
             case Page.Usage:
                 BuildUsage(body);
+                break;
+            case Page.Drawer:
+                BuildDrawer(body);
                 break;
             default:
                 BuildGeneral(body);

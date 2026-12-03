@@ -340,8 +340,20 @@ public static class StatusCards
     }
 
     /// Today's and this month's tokens from the local logs, counted the way
-    /// the Token counting setting says; Grok's include Cursor's.
-    public static StatusTokens? Tokens(DisplayProvider provider) => provider switch
+    /// the Token counting setting says. In ByModel mode reads the model-family
+    /// projection directly across all seven hosts (no manual Grok+Cursor sum);
+    /// in ByHost mode keeps host-bucket totals with Cursor folded into Grok.
+    public static StatusTokens? Tokens(DisplayProvider provider) =>
+        DrawerStore.Shared.PetRoutingMode == PetRoutingMode.ByModel
+            ? TokensForModel(provider)
+            : TokensForHost(provider);
+
+    /// Model-family aggregated tokens across all seven hosts for one character bucket.
+    public static StatusTokens? TokensForModel(DisplayProvider provider) =>
+        TokensFrom(CostStore.Shared.TotalsForModel(provider.Character()), TokenCountModeStore.Shared.Mode, DateTimeOffset.Now);
+
+    /// Host-bucket tokens (Grok includes Cursor), preserved for ByHost / host views.
+    public static StatusTokens? TokensForHost(DisplayProvider provider) => provider switch
     {
         DisplayProvider.Grok => TokensFrom(TokenTotals.Sum(CostStore.Shared.Totals(DisplayProvider.Grok), CostStore.Shared.Totals(DisplayProvider.Cursor)),
             TokenCountModeStore.Shared.Mode, DateTimeOffset.Now),

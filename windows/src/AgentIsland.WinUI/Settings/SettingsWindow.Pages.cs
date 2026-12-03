@@ -15,30 +15,58 @@ using static AgentIsland.WinUI.Settings.SettingsUi;
 
 namespace AgentIsland.WinUI.Settings;
 
-// The pages' content: the Agents list, Drawer, Usage & cost and General.
+// The five settings pages: Models, Sources, Usage & cost, Drawer and General.
 internal sealed partial class SettingsWindow
 {
-    private void BuildAgents(StackPanel body)
+    private static readonly DisplayProvider[] SourceOrder =
     {
-        body.Children.Add(PageTitle(L10n.Tr("Agents")));
-        body.Children.Add(PageIntro(L10n.Tr("Quota, tokens and live activity for every coding agent on this computer, in the drawer's order. Drag a card by its grip or use its arrows to move it; switch one off to hide it everywhere.")));
-        // The shown in the drawer's order, then the rest at the bottom.
-        var lineup = _lineup = AgentLineup();
+        DisplayProvider.Antigravity,
+        DisplayProvider.Claude,
+        DisplayProvider.Codex,
+        DisplayProvider.Kimi,
+        DisplayProvider.DeepSeek,
+        DisplayProvider.Grok,
+        DisplayProvider.Cursor,
+    };
+
+    private void BuildModels(StackPanel body)
+    {
+        body.Children.Add(PageTitle(L10n.Tr("Models")));
+        body.Children.Add(PageIntro(L10n.Tr("Model-family characters in the drawer, in your chosen order. Drag a card by its grip or use its arrows to reorder; toggle one to pin or hide it in the drawer without touching host probes.")));
+        var lineup = _lineup = ModelLineup();
         _lineupKey = LineupKey(lineup);
-        var list = _agentList = StartsSection(new StackPanel { Spacing = CardGap });
+        var list = _modelList = StartsSection(new StackPanel { Spacing = CardGap });
         var shownCount = lineup.Count(entry => entry.Shown);
         for (var i = 0; i < lineup.Count; i++)
         {
             var (provider, shown) = lineup[i];
-            var section = new AgentSection(provider, () => Content?.XamlRoot, step => MoveAgent(provider, step));
-            _agents[provider] = section;
-            section.Update(AgentReports.For(provider));
-            section.UpdateActivity();
+            var section = new ModelSection(provider, step => MoveModel(provider, step), () => SelectPage(Page.Sources));
+            _models[provider] = section;
+            section.Update();
             section.Place(i, shownCount, shown);
-            var row = AgentRow(section);
+            var row = ModelRow(section);
             HookDrag(section, provider);
             _cards[provider] = row;
             list.Children.Add(row);
+        }
+        body.Children.Add(list);
+    }
+
+    private void BuildSources(StackPanel body)
+    {
+        body.Children.Add(PageTitle(L10n.Tr("Sources")));
+        body.Children.Add(PageIntro(L10n.Tr("Host agent applications installed on this computer: detection status, official plans, quota pools, sign-in and notification hooks, independent of which models appear in the drawer.")));
+        var visibility = ProviderVisibilityStore.Shared;
+        var ordered = SourceOrder
+            .OrderByDescending(visibility.IsDetected)
+            .ToList();
+        var list = StartsSection(new StackPanel { Spacing = CardGap });
+        foreach (var provider in ordered)
+        {
+            var section = new SourceSection(provider, () => Content?.XamlRoot);
+            _sources[provider] = section;
+            section.Update(AgentReports.ForHost(provider));
+            list.Children.Add(section.Expander);
         }
         body.Children.Add(list);
     }
@@ -47,10 +75,10 @@ internal sealed partial class SettingsWindow
     /// its look in hand: the shadow under it, Classic's outline over it. The
     /// grip's column is on page ground, so a card passing over another covers
     /// that one's grip too.
-    private static Grid AgentRow(AgentSection section)
+    private static Grid ModelRow(ModelSection section)
     {
-        var row = new Grid { Margin = new Thickness(-AgentSection.GripWidth, 0, 0, 0) };
-        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(AgentSection.GripWidth) });
+        var row = new Grid { Margin = new Thickness(-ModelSection.GripWidth, 0, 0, 0) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(ModelSection.GripWidth) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.Children.Add(new Border { Background = Shell.Looks.Kit<Brush>("Layer"), IsHitTestVisible = false });
         row.Children.Add(section.Grip);
@@ -63,21 +91,37 @@ internal sealed partial class SettingsWindow
         return row;
     }
 
-    private static IReadOnlyList<(DisplayProvider Provider, bool Shown)> AgentLineup() =>
-        DrawerVisibility.Lineup(DrawerStore.Shared.Order, ProviderVisibilityStore.Shared.IsShown);
+    private static IReadOnlyList<(DisplayProvider Provider, bool Shown)> ModelLineup()
+    {
+        var store = DrawerStore.Shared;
+        var visibility = ProviderVisibilityStore.Shared;
+        var quotaInput = QuotaPoolInput.FromStores();
+        var presence = App.Current.Drawer?.PresenceSnapshot() ?? AgentPresences.Now();
+        var requested = RoutedActivity.VisibleCharacters(
+            store.Order,
+            PetRoutingMode.ByModel,
+            visibility.IsShown,
+            store.IsModelHidden,
+            ActivityMonitor.Shared.Sessions,
+            presence,
+            DateTimeOffset.UtcNow,
+            p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
+            store.IsModelPinned);
+        return DrawerVisibility.Lineup(store.Order, p => requested.TryGetValue(p, out var on) && on);
+    }
 
     private static string LineupKey(IEnumerable<(DisplayProvider Provider, bool Shown)> lineup) =>
         string.Join(",", lineup.Select(entry => $"{entry.Provider}:{entry.Shown}"));
 
-    // The list the Agents page shows; hiding, showing or moving an agent
-    // rearranges it (Rearrange), and a change in which agents are here
+    // The list the Models page shows; hiding, showing or moving a model
+    // rearranges it (Rearrange), and a change in which models are here
     // rebuilds it, keeping its scroll and open cards.
-    private StackPanel? _agentList;
+    private StackPanel? _modelList;
     private IReadOnlyList<(DisplayProvider Provider, bool Shown)> _lineup = Array.Empty<(DisplayProvider, bool)>();
     private string _lineupKey = "";
 
-    /// A shown agent's arrow: a step up or down among the shown.
-    private void MoveAgent(DisplayProvider provider, int step)
+    /// A shown model's arrow: a step up or down among the shown.
+    private void MoveModel(DisplayProvider provider, int step)
     {
         var order = _lineup.Where(entry => entry.Shown).Select(entry => entry.Provider).ToList();
         var from = order.IndexOf(provider);
@@ -101,12 +145,6 @@ internal sealed partial class SettingsWindow
         body.Children.Add(Card(L10n.Tr("Character lines"),
             L10n.Tr("A character speaks up in a bubble when a session is done, asks you something, needs your approval or hits an error"),
             "\uE8BD", Toggle(store.SpeechBubbles, on => store.SpeechBubbles = on)));
-        var routing = Combo(new[] { L10n.Tr("By model"), L10n.Tr("By host") },
-            store.PetRoutingMode == PetRoutingMode.ByModel ? 0 : 1,
-            index => store.PetRoutingMode = index == 0 ? PetRoutingMode.ByModel : PetRoutingMode.ByHost);
-        body.Children.Add(Card(L10n.Tr("Pet routing"),
-            L10n.Tr("Drive each character by the model running in a session, or by the host agent app"),
-            "\uE8F1", routing));
 
         body.Children.Add(Section(L10n.Tr("Placement")));
         var edge = Combo(new[] { L10n.Tr("Right edge"), L10n.Tr("Left edge") }, store.Side == DrawerSide.Right ? 0 : 1,
@@ -141,7 +179,6 @@ internal sealed partial class SettingsWindow
         // The drawer's menu docks it and locks it too.
         void ShowPlacement()
         {
-            routing.SelectedIndex = store.PetRoutingMode == PetRoutingMode.ByModel ? 0 : 1;
             edge.SelectedIndex = store.Side == DrawerSide.Right ? 0 : 1;
             lockToggle.IsOn = store.Locked;
             center.IsEnabled = !store.Locked;
@@ -173,7 +210,7 @@ internal sealed partial class SettingsWindow
         body.Children.Add(PageTitle(L10n.Tr("Usage & cost")));
         body.Children.Add(PageIntro(L10n.Tr("Estimated at API list prices from this computer's session logs — not a bill.") + " "
             + L10n.TrFormat("Prices as of {0}.", AgentIsland.Cost.Pricing.TableDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture))));
-        _costPage = new Cost.CostPage(DispatcherQueue, () => AppWindow.IsVisible && _page == Page.Usage, () => SelectPage(Page.Agents));
+        _costPage = new Cost.CostPage(DispatcherQueue, () => AppWindow.IsVisible && _page == Page.Usage, () => SelectPage(Page.Sources));
         body.Children.Add(_costPage.View);
         body.Children.Add(Section(L10n.Tr("Quota")));
         // 完整的额度条、重置倒计时和同步时间（悬浮卡上只留一行）。

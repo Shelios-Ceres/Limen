@@ -23,15 +23,24 @@ public sealed record TokenTotals(DateTimeOffset AsOf, long Today, long TodayBill
 /// parallel off the UI thread on the shared poll cadence.
 public sealed class CostStore : INotifyPropertyChanged
 {
+    /// The six mutually exclusive model-family buckets (HasCharacter providers).
+    /// Declared before Shared so the singleton constructor sees the initialized array.
+    public static readonly DisplayProvider[] ModelFamilies =
+        DisplayProviders.All.Where(p => p.HasCharacter()).ToArray();
+
     public static CostStore Shared { get; } = new();
 
     // Replaced wholesale, never mutated: the drawer reads it from its own UI
     // thread while commits land on the app thread.
     private volatile Dictionary<DisplayProvider, ProviderCostSummary> _summaries = new();
+    private volatile Dictionary<DisplayProvider, ProviderCostSummary> _modelSummaries = new();
     private const string TotalsKey = "CostStore.cardTotals.v1";
+    internal const string ModelTotalsKey = "CostStore.modelTotals.v1";
     // The last saved figures by provider name, replaced wholesale like
     // _summaries; a provider's live summary wins once its first scan commits.
     private volatile Dictionary<string, TokenTotals> _savedTotals;
+    private volatile Dictionary<string, TokenTotals> _savedModelTotals;
+    private volatile bool _everHadCursor;
     private DateTimeOffset? _lastUpdated;
     private bool _scanning;
     private DateTimeOffset _scanStartedAt;
@@ -39,10 +48,13 @@ public sealed class CostStore : INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    private CostStore()
+    internal CostStore()
     {
         _summaries = DisplayProviders.All.ToDictionary(p => p, _ => ProviderCostSummary.Empty);
+        _modelSummaries = ModelFamilies.ToDictionary(p => p, _ => ProviderCostSummary.Empty);
         _savedTotals = Preferences.Get<Dictionary<string, TokenTotals>>(TotalsKey) ?? new Dictionary<string, TokenTotals>();
+        _savedModelTotals = Preferences.Get<Dictionary<string, TokenTotals>>(ModelTotalsKey) ?? new Dictionary<string, TokenTotals>();
+        _everHadCursor = _savedTotals.ContainsKey(nameof(DisplayProvider.Cursor));
     }
 
     /// The figures a card shows: the live scan's, or until a provider's first
@@ -58,7 +70,51 @@ public sealed class CostStore : INotifyPropertyChanged
         return _savedTotals.TryGetValue(provider.ToString(), out var saved) ? saved : null;
     }
 
-    private void SaveTotals()
+    /// Model-family aggregated totals across all seven host logs (six mutually exclusive buckets).
+    /// On a first-run upgrade where CostStore.modelTotals.v1 has not been written yet and the
+    /// initial scan has not landed, falls back read-only to legacy CostStore.cardTotals.v1
+    /// (folding Cursor into Grok once) so cards never flash "Not scanned yet".
+    public TokenTotals? TotalsForModel(DisplayProvider family) =>
+        ResolveTotalsForModel(family, SummaryForModel(family.Character()), _savedModelTotals, _savedTotals);
+
+    internal static TokenTotals? ResolveTotalsForModel(
+        DisplayProvider family,
+        ProviderCostSummary liveSummary,
+        IReadOnlyDictionary<string, TokenTotals> savedModelTotals,
+        IReadOnlyDictionary<string, TokenTotals> savedHostTotals)
+    {
+        var canonical = family.Character();
+        if (liveSummary.AsOf is { } asOf)
+        {
+            return new TokenTotals(asOf, liveSummary.TodayTokens, liveSummary.TodayBillableTokens,
+                liveSummary.MonthTokens, liveSummary.MonthBillableTokens);
+        }
+        if (savedModelTotals.TryGetValue(canonical.ToString(), out var savedModel)) return savedModel;
+        if (savedModelTotals.Count == 0 && savedHostTotals.Count > 0)
+        {
+            if (canonical == DisplayProvider.Grok)
+            {
+                savedHostTotals.TryGetValue(DisplayProvider.Grok.ToString(), out var grok);
+                savedHostTotals.TryGetValue(DisplayProvider.Cursor.ToString(), out var cursor);
+                return TokenTotals.Sum(grok, cursor);
+            }
+            return savedHostTotals.TryGetValue(canonical.ToString(), out var savedHost) ? savedHost : null;
+        }
+        return null;
+    }
+
+    /// Combined token totals across all six mutually exclusive model-family buckets.
+    /// Guaranteed equal to the sum of the seven host buckets with zero double-counting of Cursor.
+    public TokenTotals? TotalModelTotals() => SumDistinctTotals(ModelFamilies.Select(TotalsForModel));
+
+    internal static TokenTotals? SumDistinctTotals(IEnumerable<TokenTotals?> totals)
+    {
+        TokenTotals? acc = null;
+        foreach (var item in totals) acc = TokenTotals.Sum(acc, item);
+        return acc;
+    }
+
+    private void SaveTotals(bool includeModels)
     {
         var totals = new Dictionary<string, TokenTotals>(_savedTotals);
         foreach (var provider in DisplayProviders.All)
@@ -67,6 +123,18 @@ public sealed class CostStore : INotifyPropertyChanged
         }
         _savedTotals = totals;
         Preferences.Set(TotalsKey, totals);
+
+        if (!includeModels) return;
+        var modelTotals = new Dictionary<string, TokenTotals>(_savedModelTotals);
+        foreach (var family in ModelFamilies)
+        {
+            if (SummaryForModel(family).AsOf is not null && TotalsForModel(family) is { } live)
+            {
+                modelTotals[family.ToString()] = live;
+            }
+        }
+        _savedModelTotals = modelTotals;
+        Preferences.Set(ModelTotalsKey, modelTotals);
     }
 
     /// One provider's rollup, keyed by DisplayProvider. Empty until its first
@@ -74,6 +142,13 @@ public sealed class CostStore : INotifyPropertyChanged
     /// log reads as honest zeros rather than a fabricated $0.
     public ProviderCostSummary Summary(DisplayProvider provider) =>
         _summaries.TryGetValue(provider, out var summary) ? summary : ProviderCostSummary.Empty;
+
+    /// One model family's rollup across all seven host logs, keyed by canonical HasCharacter() bucket.
+    public ProviderCostSummary SummaryForModel(DisplayProvider family)
+    {
+        var canonical = family.Character();
+        return _modelSummaries.TryGetValue(canonical, out var summary) ? summary : ProviderCostSummary.Empty;
+    }
 
     public ProviderCostSummary Claude => Summary(DisplayProvider.Claude);
     public ProviderCostSummary Codex => Summary(DisplayProvider.Codex);
@@ -89,11 +164,128 @@ public sealed class CostStore : INotifyPropertyChanged
         else if (provider == DisplayProvider.Codex) Raise(nameof(Codex));
     }
 
+    private void SetModelSummaries(IReadOnlyDictionary<DisplayProvider, ProviderCostSummary> modelSummaries)
+    {
+        var next = new Dictionary<DisplayProvider, ProviderCostSummary>(_modelSummaries);
+        foreach (var family in ModelFamilies)
+        {
+            if (modelSummaries.TryGetValue(family, out var summary)) next[family] = summary;
+        }
+        _modelSummaries = next;
+    }
+
+    /// Resolves the effective model identifier used to route a TokenEvent to its single
+    /// mutually exclusive model family. Prefers PricedAs (expanding Kimi's background memory
+    /// runs and connected external models to their real underlying model) and optionally
+    /// normalizes Kimi config.toml aliases.
+    internal static string ResolveRoutingModel(TokenEvent tokenEvent, IReadOnlyDictionary<string, string>? kimiRoutes = null)
+    {
+        var candidate = !string.IsNullOrEmpty(tokenEvent.PricedAs) ? tokenEvent.PricedAs : tokenEvent.Model;
+        if (tokenEvent.Provider == TriggerTool.Kimi && kimiRoutes is { Count: > 0 })
+        {
+            if (kimiRoutes.TryGetValue(candidate, out var mapped) && !string.IsNullOrEmpty(mapped))
+                return mapped;
+            if (!string.IsNullOrEmpty(tokenEvent.Model)
+                && !string.Equals(candidate, tokenEvent.Model, StringComparison.OrdinalIgnoreCase)
+                && ModelFamilyRouter.FamilyOf(candidate) is null
+                && kimiRoutes.TryGetValue(tokenEvent.Model, out var modelMapped)
+                && !string.IsNullOrEmpty(modelMapped))
+            {
+                return modelMapped;
+            }
+        }
+        return candidate;
+    }
+
+    /// Single-valued mutually exclusive family classifier: every TokenEvent lands in
+    /// exactly one HasCharacter() bucket (Claude / Codex / Antigravity / Grok / Kimi / DeepSeek).
+    internal static DisplayProvider RouteEventFamily(TokenEvent tokenEvent, IReadOnlyDictionary<string, string>? kimiRoutes = null)
+    {
+        var effectiveModel = ResolveRoutingModel(tokenEvent, kimiRoutes);
+        return ModelFamilyRouter.Route(tokenEvent.Provider, effectiveModel, PetRoutingMode.ByModel);
+    }
+
+    /// Merges friendly model display names across hosts so cross-host models retain readable names.
+    internal static IReadOnlyDictionary<string, string> MergeModelNames(params IReadOnlyDictionary<string, string>[] maps)
+    {
+        var merged = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var map in maps)
+        {
+            foreach (var (key, value) in map)
+            {
+                if (!string.IsNullOrEmpty(key) && !string.IsNullOrEmpty(value)) merged[key] = value;
+            }
+        }
+        return merged;
+    }
+
+    /// Pure single-scan dual projection: produces both the 7 host-bucket summaries and
+    /// the 6 mutually exclusive model-family summaries from the exact same TokenEvent lists,
+    /// guaranteeing mathematical conservation across Today/Month tokens and dollars.
+    internal static (Dictionary<DisplayProvider, ProviderCostSummary> HostSummaries, Dictionary<DisplayProvider, ProviderCostSummary> ModelSummaries) Project(
+        IReadOnlyDictionary<DisplayProvider, IReadOnlyList<TokenEvent>> hostEvents,
+        DateTimeOffset now,
+        IReadOnlyDictionary<string, string>? kimiRoutes = null,
+        IReadOnlyDictionary<DisplayProvider, IReadOnlyDictionary<string, string>>? hostModelNames = null,
+        IReadOnlyDictionary<string, string>? mergedModelNames = null,
+        TimeZoneInfo? zone = null)
+    {
+        var hosts = new Dictionary<DisplayProvider, ProviderCostSummary>();
+        var familyBuckets = ModelFamilies.ToDictionary(f => f, _ => new List<TokenEvent>());
+
+        foreach (var provider in DisplayProviders.All)
+        {
+            var events = hostEvents.TryGetValue(provider, out var list) ? list : Array.Empty<TokenEvent>();
+            var summary = CostSummarizer.Summarize(events, now, zone);
+            if (hostModelNames is not null && hostModelNames.TryGetValue(provider, out var names) && names.Count > 0)
+            {
+                summary = summary with { ModelNames = names };
+            }
+            hosts[provider] = summary;
+
+            foreach (var tokenEvent in events)
+            {
+                var family = RouteEventFamily(tokenEvent, kimiRoutes);
+                familyBuckets[family].Add(tokenEvent);
+            }
+        }
+
+        var sharedNames = mergedModelNames ?? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var models = new Dictionary<DisplayProvider, ProviderCostSummary>();
+        foreach (var family in ModelFamilies)
+        {
+            models[family] = CostSummarizer.Summarize(familyBuckets[family], now, zone) with { ModelNames = sharedNames };
+        }
+        return (hosts, models);
+    }
+
     /// 拍片用（AGENTISLAND_DEBUG_USAGE_SHOTS）：直接放进几份假的汇总，不扫描日志、不存盘。
     internal void DebugCommit(IReadOnlyDictionary<DisplayProvider, ProviderCostSummary> summaries)
     {
         foreach (var (provider, summary) in summaries) SetSummary(provider, summary);
+        var modelNext = new Dictionary<DisplayProvider, ProviderCostSummary>(_modelSummaries);
+        foreach (var family in ModelFamilies)
+        {
+            if (summaries.TryGetValue(family, out var summary)) modelNext[family] = summary;
+        }
+        _modelSummaries = modelNext;
         LastUpdated = DateTimeOffset.Now;
+    }
+
+    /// 拍片用：用同一批原始事件走同源双投影提交宿主与模型家族汇总，不扫描日志、不存盘。
+    internal void DebugCommitEvents(
+        IReadOnlyDictionary<DisplayProvider, IReadOnlyList<TokenEvent>> hostEvents,
+        DateTimeOffset now,
+        IReadOnlyDictionary<DisplayProvider, IReadOnlyDictionary<string, string>>? hostModelNames = null,
+        IReadOnlyDictionary<string, string>? kimiRoutes = null)
+    {
+        var merged = hostModelNames is null
+            ? MergeModelNames(AntigravityLogReader.ModelNames())
+            : MergeModelNames(hostModelNames.Values.Append(AntigravityLogReader.ModelNames()).ToArray());
+        var (hosts, models) = Project(hostEvents, now, kimiRoutes, hostModelNames, merged);
+        foreach (var (provider, summary) in hosts) SetSummary(provider, summary);
+        SetModelSummaries(models);
+        LastUpdated = now;
     }
 
     public void StartAutoRefresh()
@@ -115,44 +307,122 @@ public sealed class CostStore : INotifyPropertyChanged
         };
     }
 
-    public void Refresh()
+    /// Distinguishes a benign "Cursor has never been installed on this machine"
+    /// (FileNotFoundException with no db on disk and no prior Cursor history)
+    /// from a genuine read failure (SqliteException/IOException, or a previously
+    /// observed Cursor ledger temporarily unavailable).
+    internal static bool IsCursorScanClean(
+        bool cursorSucceeded,
+        Exception? cursorException,
+        bool cursorDbExists,
+        bool everHadCursor,
+        bool hasSavedCursorTotals) =>
+        cursorSucceeded
+        || (cursorException?.GetBaseException() is FileNotFoundException
+            && !cursorDbExists
+            && !everHadCursor
+            && !hasSavedCursorTotals);
+
+    public void Refresh() => _ = RefreshAsync();
+
+    internal Task RefreshAsync()
     {
         // The in-flight latch gets a 10-minute wedge escape (macOS 28c9b4c):
         // one scan that never completes must not freeze cost data for the
         // process lifetime — panel numbers were observed stuck six hours
         // behind a hung latch.
-        if (_scanning && DateTimeOffset.Now - _scanStartedAt < TimeSpan.FromMinutes(10)) return;
+        if (_scanning && DateTimeOffset.Now - _scanStartedAt < TimeSpan.FromMinutes(10)) return Task.CompletedTask;
         _scanning = true;
         _scanStartedAt = DateTimeOffset.Now;
         var now = DateTimeOffset.Now;
         var lookback = CostSummarizer.YearHistoryDays(now);
-        // Seven readers, one gate. Grok self-reports dollars, Cursor yields token
-        // counts only and the rest are table-priced — each summarized off the UI
-        // thread and committed together so a slow scan never blocks a fast one
-        // twice.
-        var claudeTask = Task.Run(() => CostSummarizer.Summarize(CoreProfile.Time("cost scan claude", () => ClaudeLogReader.Scan(lookback)), now));
-        var codexTask = Task.Run(() => CostSummarizer.Summarize(CoreProfile.Time("cost scan codex", () => CodexLogReader.Scan(lookback)), now));
-        var antigravityTask = Task.Run(() => CostSummarizer.Summarize(CoreProfile.Time("cost scan antigravity", () => AntigravityLogReader.Scan(lookback)), now) with { ModelNames = AntigravityLogReader.ModelNames() });
-        var grokTask = Task.Run(() => CostSummarizer.Summarize(CoreProfile.Time("cost scan grok", () => GrokLogReader.Scan(lookback)), now));
-        var cursorTask = Task.Run(() => CostSummarizer.Summarize(CoreProfile.Time("cost scan cursor", () => CursorLogReader.Scan(lookback)), now));
-        var kimiTask = Task.Run(() => CostSummarizer.Summarize(CoreProfile.Time("cost scan kimi", () => KimiLogReader.Scan(lookback)), now) with { ModelNames = KimiLogReader.ModelNames() });
-        var deepSeekTask = Task.Run(() => CostSummarizer.Summarize(CoreProfile.Time("cost scan deepseek", () => DeepSeekLogReader.Scan(lookback)), now));
-        _ = Task.WhenAll(claudeTask, codexTask, antigravityTask, grokTask, cursorTask, kimiTask, deepSeekTask).ContinueWith(_ =>
+        // Seven readers, one gate, single scan -> dual orthogonal projections in memory:
+        // 1) 7 host buckets (preserving Summary/Totals and macOS bridge parity);
+        // 2) 6 mutually exclusive model-family buckets (zero extra disk IO, zero cache version bump).
+        var claudeTask = Task.Run(() => CoreProfile.Time("cost scan claude", () => ClaudeLogReader.Scan(lookback)));
+        var codexTask = Task.Run(() => CoreProfile.Time("cost scan codex", () => CodexLogReader.Scan(lookback)));
+        var antigravityTask = Task.Run(() => CoreProfile.Time("cost scan antigravity", () => AntigravityLogReader.Scan(lookback)));
+        var grokTask = Task.Run(() => CoreProfile.Time("cost scan grok", () => GrokLogReader.Scan(lookback)));
+        var cursorTask = Task.Run(() => CoreProfile.Time("cost scan cursor", () => CursorLogReader.Scan(lookback)));
+        var kimiTask = Task.Run(() => CoreProfile.Time("cost scan kimi", () => KimiLogReader.Scan(lookback)));
+        var deepSeekTask = Task.Run(() => CoreProfile.Time("cost scan deepseek", () => DeepSeekLogReader.Scan(lookback)));
+        return Task.WhenAll(claudeTask, codexTask, antigravityTask, grokTask, cursorTask, kimiTask, deepSeekTask).ContinueWith(_ =>
         {
-            UiThread.Post(() =>
+            var cursorDbExists = File.Exists(IslandPaths.CursorStateDb);
+            var cursorClean = IsCursorScanClean(
+                cursorTask.IsCompletedSuccessfully,
+                cursorTask.Exception,
+                cursorDbExists,
+                _everHadCursor,
+                _savedTotals.ContainsKey(nameof(DisplayProvider.Cursor)));
+            if (cursorTask.IsCompletedSuccessfully && (cursorDbExists || cursorTask.Result.Count > 0))
             {
-                if (claudeTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Claude, claudeTask.Result);
-                if (codexTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Codex, codexTask.Result);
-                if (antigravityTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Antigravity, antigravityTask.Result);
-                if (grokTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Grok, grokTask.Result);
-                if (cursorTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Cursor, cursorTask.Result);
-                if (kimiTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Kimi, kimiTask.Result);
-                if (deepSeekTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.DeepSeek, deepSeekTask.Result);
-                SaveTotals();
-                LastUpdated = DateTimeOffset.Now;
-                _scanning = false;
+                _everHadCursor = true;
+            }
+            var modelProjectionClean = claudeTask.IsCompletedSuccessfully
+                && codexTask.IsCompletedSuccessfully
+                && antigravityTask.IsCompletedSuccessfully
+                && grokTask.IsCompletedSuccessfully
+                && kimiTask.IsCompletedSuccessfully
+                && deepSeekTask.IsCompletedSuccessfully
+                && cursorClean;
+
+            Dictionary<DisplayProvider, ProviderCostSummary>? hosts = null;
+            Dictionary<DisplayProvider, ProviderCostSummary>? models = null;
+            try
+            {
+                var hostEvents = new Dictionary<DisplayProvider, IReadOnlyList<TokenEvent>>
+                {
+                    [DisplayProvider.Claude] = claudeTask.IsCompletedSuccessfully ? claudeTask.Result : Array.Empty<TokenEvent>(),
+                    [DisplayProvider.Codex] = codexTask.IsCompletedSuccessfully ? codexTask.Result : Array.Empty<TokenEvent>(),
+                    [DisplayProvider.Antigravity] = antigravityTask.IsCompletedSuccessfully ? antigravityTask.Result : Array.Empty<TokenEvent>(),
+                    [DisplayProvider.Grok] = grokTask.IsCompletedSuccessfully ? grokTask.Result : Array.Empty<TokenEvent>(),
+                    [DisplayProvider.Cursor] = cursorTask.IsCompletedSuccessfully ? cursorTask.Result : Array.Empty<TokenEvent>(),
+                    [DisplayProvider.Kimi] = kimiTask.IsCompletedSuccessfully ? kimiTask.Result : Array.Empty<TokenEvent>(),
+                    [DisplayProvider.DeepSeek] = deepSeekTask.IsCompletedSuccessfully ? deepSeekTask.Result : Array.Empty<TokenEvent>(),
+                };
+                var agyNames = AntigravityLogReader.ModelNames();
+                var kimiNames = KimiLogReader.ModelNames();
+                var kimiRoutes = KimiLogReader.RoutedModels();
+                var hostNames = new Dictionary<DisplayProvider, IReadOnlyDictionary<string, string>>
+                {
+                    [DisplayProvider.Antigravity] = agyNames,
+                    [DisplayProvider.Kimi] = kimiNames,
+                };
+                var mergedNames = MergeModelNames(agyNames, kimiNames);
+                (hosts, models) = Project(hostEvents, now, kimiRoutes, hostNames, mergedNames);
+            }
+            catch (Exception error)
+            {
+                CoreLog.Error(error, "CostStore projection");
+            }
+
+            return UiThread.InvokeAsync(() =>
+            {
+                try
+                {
+                    if (hosts is not null)
+                    {
+                        if (claudeTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Claude, hosts[DisplayProvider.Claude]);
+                        if (codexTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Codex, hosts[DisplayProvider.Codex]);
+                        if (antigravityTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Antigravity, hosts[DisplayProvider.Antigravity]);
+                        if (grokTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Grok, hosts[DisplayProvider.Grok]);
+                        if (cursorTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Cursor, hosts[DisplayProvider.Cursor]);
+                        if (kimiTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Kimi, hosts[DisplayProvider.Kimi]);
+                        if (deepSeekTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.DeepSeek, hosts[DisplayProvider.DeepSeek]);
+                        // Commit and persist model-family summaries when all 6 non-Cursor readers succeed
+                        // AND Cursor is either successful or cleanly absent (never installed on this machine).
+                        if (modelProjectionClean && models is not null) SetModelSummaries(models);
+                        SaveTotals(includeModels: modelProjectionClean && models is not null);
+                        LastUpdated = DateTimeOffset.Now;
+                    }
+                }
+                finally
+                {
+                    _scanning = false;
+                }
             });
-        });
+        }).Unwrap();
     }
 
     private void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));

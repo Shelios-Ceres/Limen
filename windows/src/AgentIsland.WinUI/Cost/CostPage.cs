@@ -64,8 +64,11 @@ internal sealed partial class CostPage : IDisposable
         Watch(CostStore.Shared);
         Watch(ProviderVisibilityStore.Shared);
         Watch(TokenCountModeStore.Shared);
-        // A picked look brings its own colour to the agent's chart.
+        // A picked look brings its own colour to the model's chart; model visibility/order
+        // changes refresh the card roster without touching native host probes.
         Watch(DrawerStore.Shared, nameof(DrawerStore.LookId));
+        Watch(DrawerStore.Shared, DrawerStore.ModelVisibilityProperty);
+        Watch(DrawerStore.Shared, nameof(DrawerStore.Order));
         // "Last scanned" ages between scans, which can be 30 minutes apart.
         _clock = queue.CreateTimer();
         _clock.Interval = TimeSpan.FromSeconds(5);
@@ -111,14 +114,10 @@ internal sealed partial class CostPage : IDisposable
         _subscriptions.Watch(source, handler);
     }
 
-    /// One agent's numbers for the chosen period.
+    /// One model family's numbers for the chosen period.
     private sealed record Slice(DisplayProvider Provider, bool Dollars, double Spend, long Tokens, long Billable,
         IReadOnlyList<(string Label, double Value)> Bars, IReadOnlyList<ModelSpend> Models, DateTimeOffset? AsOf)
     {
-        /// Cursor's part of Grok's tokens: it works under Grok's character
-        /// and bills by its own plan, so its tokens count but carry no price.
-        public (long Tokens, long Billable)? Cursor { get; init; }
-
         /// The period's tokens by hour or day, for a chart with no spend to show.
         public IReadOnlyList<(string Label, double Value)> TokenBars { get; init; } = Array.Empty<(string, double)>();
 
@@ -227,10 +226,11 @@ internal sealed partial class CostPage : IDisposable
         _columns.Clear();
         _scanned.Text = Scanned();
 
-        // In the drawer's order, one card per character.
-        var shown = DrawerStore.Shared.Order.Where(p => p.HasCharacter() && ProviderVisibilityStore.Shared.IsShown(p)).ToList();
-        var counted = shown.Where(p => p != DisplayProvider.Antigravity || HasLog(p)).ToList();
-        var slices = counted.Select(CharacterSlice).ToList();
+        // Six mutually exclusive model-family buckets in the drawer's order.
+        // Any model with recorded cross-host history is included even when its native host is uninstalled.
+        var shown = DrawerStore.Shared.Order.Where(p => p.HasCharacter() && ShouldShowModelCard(p)).ToList();
+        var counted = shown.Where(HasLog).ToList();
+        var slices = counted.Select(ModelSlice).ToList();
         UpdatePeriodCaption(slices);
         var page = new List<UIElement> { Totals(slices) };
         var cards = shown.Select(provider => counted.Contains(provider)
@@ -238,6 +238,19 @@ internal sealed partial class CostPage : IDisposable
             : NoLogCard(provider, _showAgents)).ToList();
         page.Add(Columns(cards, 2, TwoColumns, new Thickness(0, 8, 0, 0)));
         return page;
+    }
+
+    private static bool ShouldShowModelCard(DisplayProvider provider)
+    {
+        if (HasModelUsage(provider)) return true;
+        if (DrawerStore.Shared.IsModelHidden(provider)) return false;
+        return ProviderVisibilityStore.Shared.IsShown(provider) || DrawerStore.Shared.IsModelPinned(provider);
+    }
+
+    private static bool HasModelUsage(DisplayProvider provider)
+    {
+        var summary = CostStore.Shared.SummaryForModel(provider);
+        return summary.DailyHistory.Count > 0 || summary.MonthTokens > 0 || summary.TodayTokens > 0;
     }
 
     private static string Scanned() => CostStore.Shared.LastUpdated is { } updated
@@ -316,39 +329,23 @@ internal sealed partial class CostPage : IDisposable
         TextWrapping = TextWrapping.Wrap,
     };
 
-    /// A character's numbers: Grok's carry Cursor's tokens too. A chart with
-    /// no spend to show, since none of its tokens has a price, charts the
-    /// tokens instead.
-    private Slice CharacterSlice(DisplayProvider provider)
+    /// One model family's numbers directly from CostStore's six mutually exclusive
+    /// model-family buckets (Cursor events already route into Grok without manual summing).
+    /// A chart with no priced spend falls back to charting tokens.
+    private Slice ModelSlice(DisplayProvider provider)
     {
         var slice = SliceFor(provider);
-        if (provider == DisplayProvider.Grok && ProviderVisibilityStore.Shared.IsDetected(DisplayProvider.Cursor))
-        {
-            var cursor = SliceFor(DisplayProvider.Cursor);
-            var cursorBars = cursor.TokenBars.GroupBy(bar => bar.Label).ToDictionary(g => g.Key, g => g.Sum(bar => bar.Value));
-            slice = slice with
-            {
-                Tokens = slice.Tokens + cursor.Tokens,
-                Billable = slice.Billable + cursor.Billable,
-                AsOf = slice.AsOf ?? cursor.AsOf,
-                PeriodModels = slice.PeriodModels.Concat(cursor.PeriodModels).ToList(),
-                Cursor = (cursor.Tokens, cursor.Billable),
-                TokenBars = slice.TokenBars.Select(bar => (bar.Label, bar.Value + cursorBars.GetValueOrDefault(bar.Label))).ToList(),
-            };
-        }
         return slice.Dollars && slice.Bars.All(bar => bar.Value <= 0) && slice.TokenBars.Any(bar => bar.Value > 0)
             ? slice with { Bars = slice.TokenBars, TokenChart = true }
             : slice;
     }
 
-    /// A provider's numbers; with AGENTISLAND_DEBUG_COST_SAMPLE=1, a sample
-    /// for two agents, to check a chart with no spend, a day used without a
-    /// price (render after 8:00): Kimi Code's K3
-    /// at noon yesterday and a model with no price at 1:00 and 3:00 today,
-    /// and Grok at 2:00.
+    /// A model family's numbers; with AGENTISLAND_DEBUG_COST_SAMPLE=1, a sample
+    /// for two models, to check a chart with no spend, a day used without a
+    /// price (render after 8:00).
     private static ProviderCostSummary Summary(DisplayProvider provider)
     {
-        var summary = CostStore.Shared.Summary(provider);
+        var summary = CostStore.Shared.SummaryForModel(provider);
         if (Environment.GetEnvironmentVariable("AGENTISLAND_DEBUG_COST_SAMPLE") != "1" || provider is not (DisplayProvider.Kimi or DisplayProvider.Grok)) return summary;
         var now = DateTimeOffset.Now;
         var midnight = new DateTimeOffset(now.Date, now.Offset);
@@ -408,7 +405,11 @@ internal sealed partial class CostPage : IDisposable
         return slice with
         {
             NameOf = summary.NameOf,
-            Listed = ModelSpend.Ranked(slice.Models, billableMode),
+            // Exclude internal placeholder model id "cursor" from the displayed Models breakdown
+            // while keeping PeriodModels intact for accurate 4-way token split and unpriced accounting.
+            Listed = ModelSpend.Ranked(
+                slice.Models.Where(m => !string.Equals(m.Model, "cursor", StringComparison.OrdinalIgnoreCase)),
+                billableMode),
             PeriodModels = slice.Models,
         };
     }
@@ -527,8 +528,8 @@ internal sealed partial class CostPage : IDisposable
             TokenDisplayText.ModeLabel(TokenCountModeStore.Shared.Mode),
             count: scanned ? ("tokens", tokens, CountedTokens) : null);
         var active = busiest is { } top && (billable ? top.Billable : top.Tokens) > 0;
-        Stat(L10n.Tr("Busiest agent"),
-            active ? ProviderIdentity.DisplayName(busiest!.Provider) : "—",
+        Stat(L10n.Tr("Busiest model"),
+            active ? ProviderIdentity.ModelDisplayName(busiest!.Provider) : "—",
             active ? L10n.TrFormat("{0} tokens", Tokens(busiest!)) : L10n.Tr(scanned ? "No activity yet" : "Not scanned yet"),
             active ? busiest!.Provider : null,
             captionCount: active ? ($"busiest-{busiest!.Provider}", billable ? busiest!.Billable : busiest!.Tokens, v => string.Format(tokensFormat, CountedTokens(v))) : null);
@@ -553,7 +554,7 @@ internal sealed partial class CostPage : IDisposable
             var tokensFormat = L10n.Tr("{0} tokens");
             Counted(captionText, $"{slice.Provider}-tokens", sliceTokens, v => string.Format(tokensFormat, CountedTokens(v)));
         }
-        panel.Children.Add(Head(slice.Provider, new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, Children = { heroText, captionText } }));
+        panel.Children.Add(Head(slice.Provider, new StackPanel { HorizontalAlignment = HorizontalAlignment.Right, Children = { heroText, captionText } }, ProviderIdentity.ModelDisplayName(slice.Provider)));
 
         // Bars wear the agent's character colour, as in the drawer.
         var accent = Looks.Pixel
@@ -693,16 +694,17 @@ internal sealed partial class CostPage : IDisposable
     /// A counted token figure reads as the page does, in whole tokens.
     private static string CountedTokens(double tokens) => Formatting.CompactTokens((long)Math.Round(tokens));
 
-    /// A card's head: the agent's mark and name, and at the right its number
-    /// over a caption.
-    internal static Grid Head(DisplayProvider provider, FrameworkElement numbers)
+    /// A card's head: the mark and name, and at the right its number
+    /// over a caption. Defaults to the host DisplayName (used by QuotaSection);
+    /// model-family cost cards pass ModelDisplayName.
+    internal static Grid Head(DisplayProvider provider, FrameworkElement numbers, string? title = null)
     {
         var head = new Grid { ColumnSpacing = 10 };
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         head.Children.Add(Mark(provider));
-        var name = new TextBlock { Text = ProviderIdentity.DisplayName(provider), Style = Res<Style>("BodyStrongTextBlockStyle"), VerticalAlignment = VerticalAlignment.Center };
+        var name = new TextBlock { Text = title ?? ProviderIdentity.DisplayName(provider), Style = Res<Style>("BodyStrongTextBlockStyle"), VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(name, 1);
         head.Children.Add(name);
         Grid.SetColumn(numbers, 2);
@@ -725,21 +727,21 @@ internal sealed partial class CostPage : IDisposable
         HorizontalAlignment = HorizontalAlignment.Right,
     };
 
-    /// Whether a scan has found any conversation to count. Before the first
-    /// scan it is assumed, so the card is not first the no-log one.
+    /// Whether a scan has found any conversation to count for this model family.
+    /// Before the first scan it is assumed, so the card is not first the no-log one.
     private static bool HasLog(DisplayProvider provider)
     {
-        var summary = CostStore.Shared.Summary(provider);
-        return summary.AsOf is null || summary.DailyHistory.Count > 0 || summary.MonthTokens > 0;
+        var summary = CostStore.Shared.SummaryForModel(provider);
+        return summary.AsOf is null || summary.DailyHistory.Count > 0 || summary.MonthTokens > 0 || summary.TodayTokens > 0;
     }
 
-    /// Antigravity's card while it has no conversation to count, and the way to its quota. Its
-    /// head keeps the numbers' room, unseen, so its name lines up with the
-    /// name on the card beside it.
-    private static FrameworkElement NoLogCard(DisplayProvider provider, Action showAgents)
+    /// A model family's card while it has no conversation to count yet, with parameterized
+    /// model name copy and a shortcut to Sources.
+    private static FrameworkElement NoLogCard(DisplayProvider provider, Action showSources)
     {
-        var agents = new HyperlinkButton { Content = L10n.Tr("See its quota on the Agents page"), Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Left };
-        agents.Click += (_, _) => showAgents();
+        var modelName = ProviderIdentity.ModelDisplayName(provider);
+        var sources = new HyperlinkButton { Content = L10n.Tr("See its quota on the Sources page"), Padding = new Thickness(0), HorizontalAlignment = HorizontalAlignment.Left };
+        sources.Click += (_, _) => showSources();
         var room = new StackPanel { Opacity = 0, Children = { HeroNumber("—"), HeroCaption("—") } };
         foreach (var text in room.Children) AutomationProperties.SetAccessibilityView(text, AccessibilityView.Raw);
         return Surface(new StackPanel
@@ -747,14 +749,14 @@ internal sealed partial class CostPage : IDisposable
             Spacing = 8,
             Children =
             {
-                Head(provider, room),
+                Head(provider, room, modelName),
                 new TextBlock
                 {
-                    Text = L10n.Tr("Antigravity has no conversations to count yet."),
+                    Text = L10n.TrFormat("{0} has no conversations to count yet.", modelName),
                     TextWrapping = TextWrapping.Wrap,
                     Foreground = Res<Brush>("TextFillColorSecondaryBrush"),
                 },
-                agents,
+                sources,
             },
         });
     }

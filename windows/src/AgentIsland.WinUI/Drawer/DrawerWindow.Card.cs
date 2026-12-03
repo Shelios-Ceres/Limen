@@ -115,7 +115,11 @@ internal sealed partial class DrawerWindow
             HasActiveSession: section.Card.TaskRows.Count > 0 || bot.Running > 0 || bot.Phase != AgentPhase.Idle,
             section.Card.Quota));
         var picked = StatusTaskRows.PickPinnedPanelQuota(candidates, mode);
-        var total = StatusTaskRows.Total(_bots.Select(b => StatusTaskRows.Totals(b.Provider)), TokenCountModeStore.Shared.Mode, DateTimeOffset.Now);
+        // Pass the six mutually exclusive model-family buckets individually so Cursor is never
+        // double-counted AND StatusTaskRows.Total still filters stale per-bucket AsOf dates independently.
+        var total = StatusTaskRows.Total(
+            AgentIsland.Cost.CostStore.ModelFamilies.Select(AgentIsland.Cost.CostStore.Shared.TotalsForModel),
+            TokenCountModeStore.Shared.Mode, DateTimeOffset.Now);
         if (picked is null) return new HoverCardPanel(null, "", total, 0);
         var pinnedSwatch = Brand.Readable(DrawerLooks.Swatch(picked.Provider, _theme), Brand.IsDark());
         return new HoverCardPanel(picked.Quota, picked.Label, total, pinnedSwatch);

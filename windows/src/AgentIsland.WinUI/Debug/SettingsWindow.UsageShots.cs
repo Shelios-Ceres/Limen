@@ -114,9 +114,12 @@ internal sealed partial class SettingsWindow
         // 一家全部没有价格：卡上的大数字写“未定价”。
         Add(DisplayProvider.DeepSeek, TriggerTool.DeepSeek, "deepseek-v5-preview", 25_000, 8_000, 0, 300_000);
 
-        var names = new Dictionary<string, string> { ["kimi-code/k3.1-pro"] = "K3.1 Pro", ["kimi-code/kimi-for-coding"] = "K2.8 Preview" };
-        CostStore.Shared.DebugCommit(events.ToDictionary(
-            pair => pair.Key,
-            pair => CostSummarizer.Summarize(pair.Value, now) with { ModelNames = pair.Key == DisplayProvider.Kimi ? names : new Dictionary<string, string>() }));
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["kimi-code/k3.1-pro"] = "K3.1 Pro", ["kimi-code/kimi-for-coding"] = "K2.8 Preview" };
+        var hostEvents = events.ToDictionary(pair => pair.Key, pair => (IReadOnlyList<TokenEvent>)pair.Value);
+        var hostNames = new Dictionary<DisplayProvider, IReadOnlyDictionary<string, string>>
+        {
+            [DisplayProvider.Kimi] = names,
+        };
+        CostStore.Shared.DebugCommitEvents(hostEvents, now, hostNames);
     }
 }

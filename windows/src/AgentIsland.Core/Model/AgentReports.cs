@@ -47,6 +47,38 @@ public static class AgentReports
             L10n.Tr(SignInHint(provider)));
     }
 
+    /// Strict per-host report for the Settings Sources page: checks IsDetected(provider)
+    /// directly so Grok and Cursor each show their own true installation status,
+    /// independent of model-family drawer visibility.
+    public static AgentReport ForHost(DisplayProvider provider)
+    {
+        var detected = ProviderVisibilityStore.Shared.IsDetected(provider);
+        var warnings = detected ? Warnings(provider) : Array.Empty<string>();
+        return new AgentReport(
+            provider,
+            detected,
+            detected ? Plan(provider) : null,
+            detected ? Status(provider) : L10n.Tr(MissingHost(provider)),
+            warnings.Count > 0 ? string.Join(" · ", warnings) : null,
+            detected ? StatusCards.Meters(provider) : Array.Empty<StatusMeter>(),
+            null,
+            detected ? StatusCards.Note(provider) : null,
+            SignIn(provider),
+            L10n.Tr(SignInHintHost(provider)));
+    }
+
+    private static string MissingHost(DisplayProvider provider) => provider switch
+    {
+        DisplayProvider.Grok => "Not detected — run grok once",
+        _ => Missing(provider),
+    };
+
+    private static string SignInHintHost(DisplayProvider provider) => provider switch
+    {
+        DisplayProvider.Grok => "Sign in with the grok CLI",
+        _ => SignInHint(provider),
+    };
+
     private static string Missing(DisplayProvider provider) => provider switch
     {
         DisplayProvider.Claude => "Not detected — install Claude Code and sign in",

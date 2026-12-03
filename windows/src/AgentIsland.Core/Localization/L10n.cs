@@ -560,6 +560,19 @@ public static class L10n
         ["By model"] = "按实际模型",
         ["By host"] = "按宿主 Agent",
         ["Drive each character by the model running in a session, or by the host agent app"] = "按会话实际调用的模型家族驱动对应宠物，或按宿主 Agent 应用归属",
+        // Model-First 阶段 3（Settings 5 页解耦 + 模型家族成本统计）。
+        ["Sources"] = "来源",
+        ["Model-family characters in the drawer, in your chosen order. Drag a card by its grip or use its arrows to reorder; toggle one to pin or hide it in the drawer without touching host probes."] = "抽屉里的模型家族角色，按你排好的顺序显示。拖动卡片左侧手柄或用箭头调整顺序；切换开关即可在抽屉固定或隐藏它，不会触碰未安装宿主的探针。",
+        ["Host agent applications installed on this computer: detection status, official plans, quota pools, sign-in and notification hooks, independent of which models appear in the drawer."] = "本机安装的宿主 Agent 应用：检测状态、官方套餐、配额池、登录入口和通知 Hook，与抽屉里显示哪些模型相互独立。",
+        ["Linked quota pools"] = "关联配额池",
+        ["Manage in Sources"] = "在「来源」页管理",
+        ["Available via other hosts"] = "可通过其他宿主驱动",
+        ["Busiest model"] = "最忙的模型",
+        ["{0} has no conversations to count yet."] = "{0} 还没有可统计的对话。",
+        ["See its quota on the Sources page"] = "在「来源」页查看它的配额",
+        ["Not detected — run grok once"] = "未检测到 — 先运行一次 grok",
+        ["Sign in with the grok CLI"] = "请用 grok CLI 登录",
+        ["Show in the drawer and its menus"] = "在抽屉和菜单中显示",
     };
     /// English display overrides, mirroring macOS en.lproj where key and
     /// value diverge: the key namespace is frozen history, the values carry

@@ -131,17 +131,16 @@ internal static class SettingsUi
         return row;
     }
 
-    /// Every switch that shows or hides an agent, named and explained alike:
-    /// hiding one takes it out of the drawer, its menus and Usage & cost.
-    public static void NameShownSwitch(ToggleSwitch toggle, string agent)
+    /// Every switch that shows or hides a model in the drawer, named and explained alike.
+    public static void NameShownSwitch(ToggleSwitch toggle, string model)
     {
         // Once: an order row is renamed as it moves, and a tooltip replaced
         // while open would stay on screen.
         if (ToolTipService.GetToolTip(toggle) is null)
         {
-            SetTip(toggle, L10n.Tr("Show in the drawer, its menus and Usage & cost"));
+            SetTip(toggle, L10n.Tr("Show in the drawer and its menus"));
         }
-        AutomationProperties.SetName(toggle, L10n.TrFormat("Show {0}", agent));
+        AutomationProperties.SetName(toggle, L10n.TrFormat("Show {0}", model));
     }
 
     /// No description at all rather than an empty line.
@@ -307,6 +306,16 @@ internal static class SettingsUi
         dialog.DefaultButton = ContentDialogButton.Close;
         await dialog.ShowAsync();
     }
+
+    /// Window display title for Settings and QuotaSection meters.
+    public static string MeterTitle(string label) => label switch
+    {
+        _ when label == L10n.Tr("5h") => L10n.Tr("5-hour window"),
+        _ when label == L10n.Tr("Week") => L10n.Tr("Weekly window"),
+        _ when label == L10n.Tr("24h") => L10n.Tr("Daily window"),
+        _ when label == L10n.Tr("Month") => L10n.Tr("Monthly window"),
+        _ => label,
+    };
 
     /// A dialog in the current look: a dialog lives outside the window's
     /// tree, so it carries a kit of its own.

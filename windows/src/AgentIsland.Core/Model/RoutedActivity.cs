@@ -278,9 +278,9 @@ public static class RoutedActivity
             return card;
 
         var preservedQuota = StatusQuota.FromSources(crossHostSources);
-        // Stage 3 extension point: once CostStore aggregates per-model Tokens across hosts,
-        // pass model-attributed Tokens here even when nativeDetected == false.
-        var tokens = nativeDetected ? card.Tokens : null;
+        // Preserve cross-host model-attributed Tokens even when the native host is not installed
+        // (e.g. AGY ran claude-opus-5-5), while keeping "Not scanned yet" / all-zero placeholders hidden.
+        var tokens = nativeDetected || HasRealModelTokens(card.Tokens) ? card.Tokens : null;
 
         return card with
         {
@@ -291,6 +291,13 @@ public static class RoutedActivity
             Tokens = tokens,
         };
     }
+
+    private static bool HasRealModelTokens(StatusTokens? tokens) =>
+        tokens is not null
+        && (IsPositiveTokenNumber(tokens.TodayNumber) || IsPositiveTokenNumber(tokens.MonthNumber));
+
+    private static bool IsPositiveTokenNumber(string? number) =>
+        !string.IsNullOrWhiteSpace(number) && number != "0" && number != "—";
 
     /// Partitions waiting event keys by target character so SpeechQueue.Reconcile on a
     /// former host character immediately drops queued items and retracts stale bubbles

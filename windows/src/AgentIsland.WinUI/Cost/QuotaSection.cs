@@ -53,8 +53,9 @@ internal sealed class QuotaSection : IDisposable
         Watch(KimiUsageStore.Shared);
         Watch(AntigravityUsageStore.Shared);
         Watch(QuotaDisplayModeStore.Shared);
-        // 抽屉里的顺序和显示开关一变，ProviderVisibilityStore 也会通知。
+        // 抽屉里的顺序和检测状态一变，立即同步卡片列表。
         Watch(ProviderVisibilityStore.Shared);
+        Watch(DrawerStore.Shared);
         // “3 分钟前同步”和重置倒计时在两次刷新之间也要走。
         _clock = queue.CreateTimer();
         _clock.Interval = TimeSpan.FromSeconds(5);
@@ -92,11 +93,10 @@ internal sealed class QuotaSection : IDisposable
     /// 还在页面上，而且外观没变：换外观时窗口会整页重建，旧的这份不能再用另一套外观的资源。
     private bool Live() => !_disposed && Looks.Pixel == _pixel && _visible();
 
-    /// 抽屉里的顺序，只取检测到、没被隐藏、而且有官方额度的几家。
+    /// 检测到且有官方额度的宿主，不受模型抽屉隐藏遮蔽；按抽屉顺序排列。
     private static List<DisplayProvider> Shown() => DrawerStore.Shared.Order
         .Where(provider => WithQuota.Contains(provider)
-            && ProviderVisibilityStore.Shared.IsShown(provider)
-            && ProviderVisibilityStore.Shared.IsCharacterDetected(provider))
+            && ProviderVisibilityStore.Shared.IsDetected(provider))
         .ToList();
 
     /// 哪几家有卡变了就重建，否则原地更新（额度条从旧值数到新值）。
@@ -127,7 +127,7 @@ internal sealed class QuotaSection : IDisposable
             }).ToList();
             _view.Children.Add(CostPage.Columns(cards, 2, CostPage.TwoColumns));
         }
-        foreach (var card in _cards.Values) Update(card, AgentReports.For(card.Provider));
+        foreach (var card in _cards.Values) Update(card, AgentReports.ForHost(card.Provider));
     }
 
     private Card Build(DisplayProvider provider, out FrameworkElement element)
@@ -177,13 +177,14 @@ internal sealed class QuotaSection : IDisposable
             }
             var meter = report.Meters[i];
             row.Visibility = Visibility.Visible;
-            label.Text = Settings.AgentSection.MeterTitle(meter.Label);
+            label.Text = MeterTitle(meter.Label);
             resets.Text = meter.Resets ?? "";
             resets.Visibility = meter.Resets is null ? Visibility.Collapsed : Visibility.Visible;
             var text = meter.Value;
             var final = meter.Shown ?? 0;
             bar.Set(meter.Shown, accent, meter.Used >= 0.9, Brand.IsDark(), (share, warn) =>
             {
+                if (_disposed) return;
                 value.Text = QuotaCount.Percent(share, final, text);
                 if (_pixel) return;
                 value.Foreground = Res<Brush>(warn ? "SystemFillColorCriticalBrush" : "TextFillColorSecondaryBrush");

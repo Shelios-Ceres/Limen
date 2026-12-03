@@ -897,10 +897,14 @@ public static class StatusTaskRows
         return new StatusTokens(label, $"{L10n.Tr("today")} {today}", today, L10n.TrFormat("{0} this month", month), month);
     }
 
-    /// 一个角色的 token（Grok 含 Cursor），给全员卡的合计用。
-    public static TokenTotals? Totals(DisplayProvider character) => character == DisplayProvider.Grok
-        ? TokenTotals.Sum(CostStore.Shared.Totals(DisplayProvider.Grok), CostStore.Shared.Totals(DisplayProvider.Cursor))
-        : CostStore.Shared.Totals(character);
+    /// 一个角色的 token：ByModel 下直接读取互斥模型家族桶（不再手工把 Cursor 加到 Grok 上），
+    /// ByHost 下保留 Grok 含 Cursor 的宿主口径。
+    public static TokenTotals? Totals(DisplayProvider character) =>
+        DrawerStore.Shared.PetRoutingMode == PetRoutingMode.ByModel
+            ? CostStore.Shared.TotalsForModel(character.Character())
+            : character == DisplayProvider.Grok
+                ? TokenTotals.Sum(CostStore.Shared.Totals(DisplayProvider.Grok), CostStore.Shared.Totals(DisplayProvider.Cursor))
+                : CostStore.Shared.Totals(character);
 
     /// 内容 key 用：行的全部可见文字和状态，不含时间。
     public static string Key(IEnumerable<StatusTaskRow> rows)

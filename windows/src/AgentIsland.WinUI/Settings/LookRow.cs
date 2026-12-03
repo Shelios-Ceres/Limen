@@ -21,7 +21,7 @@ namespace AgentIsland.WinUI.Settings;
 /// tooltip; Classic's are 80-DIP tiles with the look over its name. A tile
 /// plays its idle animation while the pointer is over it (Classic's worn one
 /// plays too); the rest hold one frame.
-internal sealed class LookRow
+internal sealed class LookRow : IDisposable
 {
     private const double Face = 44;
 
@@ -47,6 +47,7 @@ internal sealed class LookRow
     private readonly DispatcherQueueTimer _timer;
     private double _last;
     private bool _syncing;
+    private bool _disposed;
 
     /// open says whether the card is expanded, so a collapsed one stops animating.
     public LookRow(DisplayProvider provider, Func<bool> open)
@@ -80,17 +81,53 @@ internal sealed class LookRow
         // Classic's tiles sit under the header, wrapping; Pixel's are right-aligned beside it.
         if (!pixel) Element.ContentAlignment = ContentAlignment.Vertical;
         AutomationProperties.SetAutomationId(Element, $"Agent.{provider.RawValue()}.Look");
-        AutomationProperties.SetName(Element, $"{ProviderIdentity.DisplayName(provider)} · {L10n.Tr("Look")}");
+        AutomationProperties.SetName(Element, $"{ProviderIdentity.ModelDisplayName(provider)} · {L10n.Tr("Look")}");
         _timer = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _timer.Interval = TimeSpan.FromMilliseconds(Motion.TickMs);
-        _timer.Tick += (_, _) => Step();
+        _timer.Tick += OnTimerTick;
         _hop = DispatcherQueue.GetForCurrentThread().CreateTimer();
         _hop.IsRepeating = false;
         _hop.Interval = TimeSpan.FromMilliseconds(2 * Motion.TickMs);
-        _hop.Tick += (_, _) => _hopped?.Image.ClearValue(UIElement.RenderTransformProperty);
-        Element.Loaded += (_, _) => Prepare();
-        Element.Unloaded += (_, _) => _timer.Stop();
+        _hop.Tick += OnHopTick;
+        Element.Loaded += OnElementLoaded;
+        Element.Unloaded += OnElementUnloaded;
         Sync();
+    }
+
+    private void OnTimerTick(DispatcherQueueTimer sender, object args) => Step();
+
+    private void OnHopTick(DispatcherQueueTimer sender, object args)
+    {
+        _hopped?.Image.ClearValue(UIElement.RenderTransformProperty);
+        _hopped = null;
+    }
+
+    private void OnElementLoaded(object sender, RoutedEventArgs e) => Prepare();
+
+    private void OnElementUnloaded(object sender, RoutedEventArgs e)
+    {
+        _timer.Stop();
+        _hop.Stop();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _timer.Stop();
+        _timer.Tick -= OnTimerTick;
+        _hop.Stop();
+        _hop.Tick -= OnHopTick;
+        Element.Loaded -= OnElementLoaded;
+        Element.Unloaded -= OnElementUnloaded;
+        _hopped = null;
+        foreach (var tile in _tiles)
+        {
+            tile.Image.Source = null;
+            tile.Target = null;
+            tile.Hovered = false;
+            tile.Playing = false;
+        }
     }
 
     public SettingsCard Element { get; }
@@ -196,12 +233,9 @@ internal sealed class LookRow
         }
         _syncing = false;
         var label = L10n.Tr(worn.Name);
-        var shared = _provider == DisplayProvider.Grok && ProviderVisibilityStore.Shared.IsDetected(DisplayProvider.Cursor);
-        var who = shared ? L10n.Tr("Grok and Grok Build desktop") : ProviderIdentity.DisplayName(_provider);
+        var who = ProviderIdentity.ModelDisplayName(_provider);
         SetDescription(Element, _theme == CharacterTheme.Pixel
-            ? L10n.TrFormat(shared
-                ? "{0}. What {1} wear in the drawer, on its card and in menus"
-                : "{0}. What {1} wears in the drawer, on its card and in menus", label, who)
+            ? L10n.TrFormat("{0}. What {1} wears in the drawer, on its card and in menus", label, who)
             : label);
         Wake();
     }
@@ -237,6 +271,7 @@ internal sealed class LookRow
     /// Starts or stops the clock by whether any tile plays.
     private void Wake()
     {
+        if (_disposed) return;
         var any = Element.IsLoaded && _open() && _tiles.Any(Plays);
         if (any && !_timer.IsRunning)
         {

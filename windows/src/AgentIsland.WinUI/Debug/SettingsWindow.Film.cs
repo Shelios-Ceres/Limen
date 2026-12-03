@@ -29,10 +29,10 @@ internal sealed partial class SettingsWindow
         UiMoment.Manual = true;
         try
         {
-            window.SelectPage(Page.Agents);
+            window.SelectPage(Page.Models);
             await Task.Delay(800);
             // A shown switch's tip, the longest on the page.
-            if (window._agents.Values.Select(section => ToolTipService.GetToolTip(section.ShownSwitch)).OfType<ToolTip>().FirstOrDefault() is { } tip)
+            if (window._models.Values.Select(section => ToolTipService.GetToolTip(section.ShownSwitch)).OfType<ToolTip>().FirstOrDefault() is { } tip)
             {
                 var before = UiMoment.Latest;
                 tip.IsOpen = true;
@@ -123,11 +123,11 @@ internal sealed partial class SettingsWindow
             }
             var visibility = ProviderVisibilityStore.Shared;
 
-            await Go(Page.Agents);
+            await Go(Page.Models);
             await Film("m8-switch", () => window.SelectPage(Page.Drawer), whole);
 
-            await Go(Page.Agents);
-            if (window._agents.Values.FirstOrDefault()?.Expander is { } first)
+            await Go(Page.Models);
+            if (window._models.Values.FirstOrDefault()?.Expander is { } first)
             {
                 first.IsExpanded = false;
                 await Settle();
@@ -137,7 +137,7 @@ internal sealed partial class SettingsWindow
                 await Film("m9-close", () => first.IsExpanded = false, card);
             }
 
-            var lineup = AgentLineup();
+            var lineup = ModelLineup();
             var detected = lineup.Where(entry => entry.Shown).Select(entry => entry.Provider).ToList();
             var hiddenAgents = lineup.Where(entry => !entry.Shown).Select(entry => entry.Provider).ToList();
             // M10 by the card's own switch, as a click flips it: its flip (M12),
@@ -145,7 +145,7 @@ internal sealed partial class SettingsWindow
             async Task FilmSwitch(string moment, DisplayProvider agent)
             {
                 if (!Wanted(moment)) return;
-                var toggle = window._agents[agent].ShownSwitch;
+                var toggle = window._models[agent].ShownSwitch;
                 var flip = Flip(toggle);
                 var length = pixel ? 3 * Motion.TickMs : 367;
                 await PopupPrint.FilmSequenceAsync(Path.Combine(directory, $"{moment}-{name}.png"), () =>
@@ -158,9 +158,9 @@ internal sealed partial class SettingsWindow
             }
             if (detected.Count > 1)
             {
-                foreach (var section in window._agents.Values) section.Expander.IsExpanded = false;
+                foreach (var section in window._models.Values) section.Expander.IsExpanded = false;
                 await Settle();
-                // The last shown agent's card glides to the bottom, and back;
+                // The last shown model's card glides to the bottom, and back;
                 // then the first, past all the others.
                 var agent = detected[^1];
                 window._scroll.ChangeView(null, window._scroll.ScrollableHeight, null, disableAnimation: true);
@@ -177,8 +177,8 @@ internal sealed partial class SettingsWindow
                 await Film("m19-open", () => Open(agent), whole);
 
                 // From the top of a long page: the first cards open, so the last is out of view.
-                await Go(Page.Agents);
-                foreach (var section in window._agents.Values.Take(2)) section.Expander.IsExpanded = true;
+                await Go(Page.Models);
+                foreach (var section in window._models.Values.Take(2)) section.Expander.IsExpanded = true;
                 await Settle();
                 window._scroll.ChangeView(null, 0, null, disableAnimation: true);
                 await Settle();
@@ -190,9 +190,9 @@ internal sealed partial class SettingsWindow
                 await Film("m19-hidden", () => Open(hiddenAgents[0]), whole);
             }
 
-            // M16: the first agent's first meter counts up past 90 %, then back.
-            await Go(Page.Agents);
-            if (window._agents.Values.FirstOrDefault() is { } counted)
+            // M16: the first source's first meter counts up past 90 %, then back.
+            await Go(Page.Sources);
+            if (window._sources.Values.FirstOrDefault() is { } counted)
             {
                 counted.Expander.IsExpanded = true;
                 await Settle();
@@ -202,19 +202,20 @@ internal sealed partial class SettingsWindow
                 await Film("m16-count-down", () => counted.DebugCount(0.3), page);
             }
 
-            // M11 on the Agents page: the first card down by its arrow and
+            // M11 on the Models page: the first card down by its arrow and
             // back up, then taken by its grip past the second and let go.
-            if (detected.Count > 1 && window._agentList is { } list)
+            await Go(Page.Models);
+            if (detected.Count > 1 && window._modelList is { } list)
             {
-                foreach (var section in window._agents.Values) section.Expander.IsExpanded = false;
+                foreach (var section in window._models.Values) section.Expander.IsExpanded = false;
                 await Settle();
                 window._scroll.ChangeView(null, 0, null, disableAnimation: true);
                 await Settle();
                 var lead = detected[0];
                 var cards = Around(list, 16);
-                await Film("m11-down", () => new ButtonAutomationPeer(window._agents[lead].Down).Invoke(), cards);
+                await Film("m11-down", () => new ButtonAutomationPeer(window._models[lead].Down).Invoke(), cards);
                 await Task.Delay(600);
-                await Film("m11-up", () => new ButtonAutomationPeer(window._agents[lead].Up).Invoke(), cards);
+                await Film("m11-up", () => new ButtonAutomationPeer(window._models[lead].Up).Invoke(), cards);
                 if (Wanted("m11-drag"))
                 {
                     var height = window._cards[lead].ActualSize.Y;
@@ -325,14 +326,14 @@ internal sealed partial class SettingsWindow
     /// card's each rendered frame written to the trace.
     private static async Task LiveFlipAsync(SettingsWindow window, DisplayProvider agent, bool wanted)
     {
-        var knob = ControlMotion.Find<FrameworkElement>(window._agents[agent].ShownSwitch, "SwitchKnob")?.RenderTransform switch
+        var knob = ControlMotion.Find<FrameworkElement>(window._models[agent].ShownSwitch, "SwitchKnob")?.RenderTransform switch
         {
             TranslateTransform alone => alone,
             TransformGroup group => group.Children.OfType<TranslateTransform>().FirstOrDefault(),
             _ => null,
         };
         if (!wanted || knob is null) return;
-        var toggle = window._agents[agent].ShownSwitch;
+        var toggle = window._models[agent].ShownSwitch;
         var card = window._cards[agent];
         UiMoment.Manual = false;
         try

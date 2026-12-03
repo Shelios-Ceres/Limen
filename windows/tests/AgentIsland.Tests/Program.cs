@@ -249,6 +249,7 @@ public static class Program
                 ("QuotaBatteryTests", QuotaBatteryTests.RunAll, null),
                 ("ModelFirstStage1Tests", ModelFirstStage1Tests.RunAll, null),
                 ("ModelFirstStage2Tests", ModelFirstStage2Tests.RunAll, null),
+                ("ModelFirstStage3Tests", ModelFirstStage3Tests.RunAll, null),
             };
             foreach (var (name, run, windowsOnly) in suites)
             {

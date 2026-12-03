@@ -452,6 +452,10 @@ internal sealed partial class DrawerWindow : Window
     /// Why the provider's character rests, or null while it doesn't.
     public AgentPresence? RestOf(DisplayProvider provider) => _bots.FirstOrDefault(b => b.Provider == provider.Character())?.Rest;
 
+    /// Latest host presence map observed by the drawer's poll loop, reused by Settings' Models page
+    /// so 1h RoutedIdleHold models match drawer visibility with zero extra Win32 enumeration.
+    public IReadOnlyDictionary<TriggerTool, AgentPresence> PresenceSnapshot() => _presence;
+
     public async void DebugCard(int? index, string? snapshot)
     {
         var visible = Ordered(_bots.Where(b => b.Visible)).ToList();
