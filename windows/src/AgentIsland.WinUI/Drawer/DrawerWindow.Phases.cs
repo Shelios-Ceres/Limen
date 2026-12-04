@@ -102,16 +102,18 @@ internal sealed partial class DrawerWindow
             // ByModel 模式下动态路由宠物随会话出现/消失平滑入场与退场。
             if (RosterNeedsRelayout()) Layout();
             var anyRestToggled = false;
+            var quotaInput = mode == PetRoutingMode.ByModel ? QuotaPoolInput.FromStores() : null;
             foreach (var bot in _bots)
             {
                 var activity = _activity.ForCharacter(bot.Provider);
                 recounted |= bot.Running != activity.Running && (_cardBot is null || _cardBot == bot);
                 bot.Running = activity.Running;
-                anyRestToggled |= Offer(bot, activity.Phase, activity.Detail, seconds, activity.Phase == AgentPhase.Idle ? Away(bot, now) : null);
+                anyRestToggled |= Offer(bot, activity.Phase, activity.Detail, seconds,
+                    activity.Phase == AgentPhase.Idle ? Away(bot, now, quotaInput) : null);
             }
             if (anyRestToggled) RestStateChanged?.Invoke();
-            // A task can start or end without the shown phase changing, or another host's
-            // presence can flip a resting card's neutral "Sleeping" caption to "App closed".
+            // A task can start or end without the shown phase changing, or a host's
+            // presence can change a resting card's caption.
             if (recounted || presenceChanged) RefreshCard();
             // 卡开着时每 5 秒换一次缓存率和速度：读数变了，或者速度因为太久没有新输出该藏了。
             else if (_card.IsOpen && (metricsChanged || seconds - _metricsCardAt >= SessionMetricsStore.Interval.TotalSeconds))
@@ -249,30 +251,37 @@ internal sealed partial class DrawerWindow
         return false;
     }
 
-    /// Why an idle character rests: every contributing host app closed or out of sight;
-    /// null while any is on screen. Under ByModel, active or <15m cross-host sessions contribute
-    /// their real host's presence; otherwise the character rests uniformly under Plan B.
+    /// Why an idle character rests: every supplying host app closed or out of sight;
+    /// null while any is on screen. Under ByModel (Plan A), installed native hosts, linked
+    /// cross-host quota pool hosts (e.g. Antigravity), and active or <15m cross-host sessions
+    /// contribute their real host's presence; manually pinned models without any supplying host rest.
     /// AGENTISLAND_DEBUG_REST=1 rests every idle character.
-    private AgentPresence? Away(Bot bot, DateTimeOffset now)
+    private AgentPresence? Away(Bot bot, DateTimeOffset now, QuotaPoolInput? quotaInput = null)
     {
         if (DebugRest) return AgentPresence.Minimized;
         var mode = DrawerStore.Shared.PetRoutingMode;
         Func<DisplayProvider, bool> isNativeDetected = mode == PetRoutingMode.ByModel
             ? p => ProviderVisibilityStore.Shared.IsDetected(p.Character())
             : ProviderVisibilityStore.Shared.IsCharacterDetected;
+        Func<DisplayProvider, bool>? hasLinkedQuotaPool = mode == PetRoutingMode.ByModel
+            ? (quotaInput is { } input
+                ? p => StatusTaskRows.HasLinkedCrossHostQuota(p, input)
+                : StatusTaskRows.HasLinkedCrossHostQuota)
+            : null;
         return RoutedActivity.Away(
             bot.Provider,
             mode,
             ActivityMonitor.Shared.Sessions,
             _presence,
             now,
-            hasLinkedQuotaPool: null,
+            hasLinkedQuotaPool,
             isNativeDetected,
             isModelPinned: null);
     }
 
-    /// Why a character rests, in words; under ByModel, uninstalled native hosts and
-    /// closed native hosts backed by an online cross-host quota pool show neutral "Sleeping" / "休眠中".
+    /// Why a character rests, in words; under ByModel (Plan A), Closed characters with no
+    /// effective supplying host show neutral "Sleeping" / "休眠中", while those backed by a
+    /// closed native host, linked quota pool host, or recent cross-host session show "App closed".
     public static string RestDetail(AgentPresence rest, DisplayProvider character) =>
         RestDetail(rest, character, App.Current.Drawer?.PresenceSnapshot());
 
@@ -285,14 +294,19 @@ internal sealed partial class DrawerWindow
         var nativeDetected = mode == PetRoutingMode.ByModel
             ? ProviderVisibilityStore.Shared.IsDetected(character.Character())
             : ProviderVisibilityStore.Shared.IsCharacterDetected(character);
-        var hasOnlineCrossHostPool = false;
-        if (mode == PetRoutingMode.ByModel && rest == AgentPresence.Closed && presence is not null)
+        var hasEffectiveHost = true;
+        if (mode == PetRoutingMode.ByModel && rest == AgentPresence.Closed)
         {
             var quotaInput = QuotaPoolInput.FromStores();
-            hasOnlineCrossHostPool = RoutedActivity.HasOnlineCrossHostQuotaPool(
-                character, mode, presence, p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput));
+            hasEffectiveHost = RoutedActivity.HasEffectiveHost(
+                character,
+                mode,
+                ActivityMonitor.Shared.Sessions,
+                DateTimeOffset.UtcNow,
+                p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
+                p => ProviderVisibilityStore.Shared.IsDetected(p.Character()));
         }
         return RoutedActivity.RestDetail(
-            rest, character, mode, nativeDetected, hasOnlineCrossHostPool, GrokBot.Installed);
+            rest, character, mode, hasEffectiveHost, (mode == PetRoutingMode.ByHost || nativeDetected) && GrokBot.Installed);
     }
 }

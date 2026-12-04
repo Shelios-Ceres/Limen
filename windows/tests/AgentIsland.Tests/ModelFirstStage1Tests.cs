@@ -294,9 +294,9 @@ public static class ModelFirstStage1Tests
         {
             L10n.Current = L10n.Language.English;
 
-            // 1. SanitizeCardForRouting：未装原生 Claude，但挂了有效 AGY 3P 池 -> 屏蔽原生噪声、完整保留 AGY 3P
+            // 1. SanitizeCardForRouting：未装原生 Claude，但挂了有效 Antigravity 跨宿主池 -> 屏蔽原生噪声、完整保留 Antigravity 池
             var agy3pSource = new StatusQuotaSource(
-                QuotaPoolIds.AgyThirdParty, "AGY 3P", IsNativeDirect: false,
+                QuotaPoolIds.AgyThirdParty, "Antigravity", IsNativeDirect: false,
                 new[] { new StatusQuotaWindow("5h", "60%", 0.40) { Ratio = 0.60 } }, Stale: false);
             var nativeSyncingSource = new StatusQuotaSource(
                 QuotaPoolIds.Claude, "Claude", IsNativeDirect: true,
@@ -352,8 +352,8 @@ public static class ModelFirstStage1Tests
             Expect(pickActive.Quota.Sources.Count == 1 && pickActive.Quota.Sources[0].PoolId == QuotaPoolIds.Codex,
                 "panel pin picks single primary source for compact header");
 
-            // 3b. 全员空闲且无原生 Claude，按默认顺序 Claude（仅跨宿主 AGY 3P）排在 Antigravity（原生 AGY）之前 ->
-            //     仍优先钉住原生直属主力池 Gemini · AGY，而非跨宿主 Claude · AGY 3P！
+            // 3b. 全员空闲且无原生 Claude，按默认顺序 Claude（仅跨宿主 Antigravity 池）排在 Antigravity（原生 AGY）之前 ->
+            //     仍优先钉住原生直属主力池 Gemini · AGY，而非跨宿主 Claude · Antigravity！
             var pickIdle = StatusTaskRows.PickPinnedPanelQuota(new[]
             {
                 (DisplayProvider.Claude, HasActiveSession: false, claude3pOnlyQuota),
@@ -361,14 +361,15 @@ public static class ModelFirstStage1Tests
                 (DisplayProvider.Antigravity, HasActiveSession: false, agyGeminiQuota),
             }, PetRoutingMode.ByModel);
             Expect(pickIdle is not null && pickIdle.Provider == DisplayProvider.Antigravity && pickIdle.Label == "Gemini · AGY",
-                $"idle all-agents card prefers native direct pool Gemini · AGY over earlier cross-host Claude · AGY 3P (got {pickIdle?.Label})");
+                $"idle all-agents card prefers native direct pool Gemini · AGY over earlier cross-host Claude · Antigravity (got {pickIdle?.Label})");
 
-            // 3c. 只有未装原生 Claude（挂 AGY 3P）-> 标出 "Claude · AGY 3P"
+            // 3c. 只有未装原生 Claude（挂 Antigravity 跨宿主池）-> 标出 "Claude · Antigravity"（零 3P）
             var pick3p = StatusTaskRows.PickPinnedPanelQuota(new[]
             {
                 (DisplayProvider.Claude, HasActiveSession: false, claude3pOnlyQuota),
             }, PetRoutingMode.ByModel);
-            Expect(pick3p is not null && pick3p.Label == "Claude · AGY 3P", $"3P-only pin labels Claude · AGY 3P (got {pick3p?.Label})");
+            Expect(pick3p is not null && pick3p.Label == "Claude · Antigravity", $"cross-host pin labels Claude · Antigravity (got {pick3p?.Label})");
+            Expect(!pick3p!.Label.Contains("3p", StringComparison.OrdinalIgnoreCase), $"pinned label has zero 3P (got {pick3p.Label})");
 
             // 4. HoverCardContentKey 对多源来源名、Plan 与独立 Stale 敏感
             var c1 = new StatusCard(DisplayProvider.Codex, "GPT", "Idle", null, null,
@@ -432,19 +433,21 @@ public static class ModelFirstStage1Tests
                 (DisplayProvider.Antigravity, StatusTaskRows.ResolveQuota(DisplayProvider.Antigravity, PetRoutingMode.ByModel, input)),
             };
 
-            // Remaining 口径：AGY 3P 0.40 used -> 60%；Codex 0.25 used -> 75%；Gemini 0.03 used -> 97%
+            // Remaining 口径：AGY Claude/GPT 0.40 used -> 60%；Codex 0.25 used -> 75%；AGY Gemini 0.03 used -> 97%
             var tipRemaining = StatusCards.BuildTrayTooltip(models, ActivityState.Working, showsRemaining: true, PetRoutingMode.ByModel);
-            Expect(tipRemaining.Contains("AGY 3P 60%", StringComparison.Ordinal), $"Remaining tooltip shows AGY 3P 60% (got: {tipRemaining})");
+            Expect(tipRemaining.Contains("AGY Claude/GPT 60%", StringComparison.Ordinal), $"Remaining tooltip shows AGY Claude/GPT 60% (got: {tipRemaining})");
             Expect(tipRemaining.Contains("Codex 75%", StringComparison.Ordinal), $"Remaining tooltip shows Codex 75% (got: {tipRemaining})");
-            Expect(tipRemaining.Contains("Gemini 97%", StringComparison.Ordinal), $"Remaining tooltip shows Gemini 97% (got: {tipRemaining})");
-            Expect(tipRemaining.Split("AGY 3P", StringSplitOptions.None).Length - 1 == 1,
-                $"AGY 3P appears at most once despite hanging on both Claude and GPT (got: {tipRemaining})");
+            Expect(tipRemaining.Contains("AGY Gemini 97%", StringComparison.Ordinal), $"Remaining tooltip shows AGY Gemini 97% (got: {tipRemaining})");
+            Expect(tipRemaining.Split("AGY Claude/GPT", StringSplitOptions.None).Length - 1 == 1,
+                $"AGY Claude/GPT appears at most once despite hanging on both Claude and GPT (got: {tipRemaining})");
+            Expect(!tipRemaining.Contains("3p", StringComparison.OrdinalIgnoreCase), $"Remaining tooltip has zero 3P (got: {tipRemaining})");
 
-            // Used 口径：AGY 3P -> 40%；Codex -> 25%；Gemini -> 3%
+            // Used 口径：AGY Claude/GPT -> 40%；Codex -> 25%；AGY Gemini -> 3%
             var tipUsed = StatusCards.BuildTrayTooltip(models, ActivityState.Idle, showsRemaining: false, PetRoutingMode.ByModel);
-            Expect(tipUsed.Contains("AGY 3P 40%", StringComparison.Ordinal), $"Used tooltip shows AGY 3P 40% (got: {tipUsed})");
+            Expect(tipUsed.Contains("AGY Claude/GPT 40%", StringComparison.Ordinal), $"Used tooltip shows AGY Claude/GPT 40% (got: {tipUsed})");
             Expect(tipUsed.Contains("Codex 25%", StringComparison.Ordinal), $"Used tooltip shows Codex 25% (got: {tipUsed})");
-            Expect(tipUsed.Contains("Gemini 3%", StringComparison.Ordinal), $"Used tooltip shows Gemini 3% (got: {tipUsed})");
+            Expect(tipUsed.Contains("AGY Gemini 3%", StringComparison.Ordinal), $"Used tooltip shows AGY Gemini 3% (got: {tipUsed})");
+            Expect(!tipUsed.Contains("3p", StringComparison.OrdinalIgnoreCase), $"Used tooltip has zero 3P (got: {tipUsed})");
 
             // 兼容旧 2 参 StatusQuota 默认 PoolId="default"：不同模型不被互相误去重
             var legacyModels = new[]
@@ -518,8 +521,8 @@ public static class ModelFirstStage1Tests
 
         try
         {
-            // 1. 初始状态：未装原生 Claude & GPT 因 AGY 3P 池自动出现在抽屉；
-            //    方案 B 下无跨宿主 Claude/GPT 会话时自然入睡（Closed），不再无条件 24×7 睁眼。
+            // 1. 初始状态：未装原生 Claude & GPT 因 Antigravity 关联池自动出现在抽屉；
+            //    方案 A 下供电宿主 Antigravity Open 时同步清醒（null），Antigravity 离场则同步入睡。
             var visibleInitial = RoutedActivity.VisibleCharacters(
                 DisplayProviders.All,
                 PetRoutingMode.ByModel,
@@ -531,8 +534,8 @@ public static class ModelFirstStage1Tests
                 p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
                 DrawerStore.Shared.IsModelPinned);
 
-            Expect(visibleInitial[DisplayProvider.Claude], "uninstalled Claude enters drawer via AGY 3P pool");
-            Expect(visibleInitial[DisplayProvider.Codex], "uninstalled GPT enters drawer via AGY 3P pool");
+            Expect(visibleInitial[DisplayProvider.Claude], "uninstalled Claude enters drawer via linked Antigravity pool");
+            Expect(visibleInitial[DisplayProvider.Codex], "uninstalled GPT enters drawer via linked Antigravity pool");
             Expect(!visibleInitial[DisplayProvider.DeepSeek], "uninstalled DeepSeek without pool or session stays hidden");
 
             var awayClaude = RoutedActivity.Away(
@@ -541,7 +544,7 @@ public static class ModelFirstStage1Tests
                 p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
                 isNativeDetected: p => p == DisplayProvider.Antigravity,
                 isModelPinned: DrawerStore.Shared.IsModelPinned);
-            Expect(awayClaude == AgentPresence.Closed, "Plan B: uninstalled Claude with AGY 3P and no Claude session sleeps (Closed)");
+            Expect(awayClaude is null, "Plan A: uninstalled Claude with linked Antigravity pool stays awake while AGY is Open");
 
             var awayGpt = RoutedActivity.Away(
                 DisplayProvider.Codex, PetRoutingMode.ByModel,
@@ -549,7 +552,7 @@ public static class ModelFirstStage1Tests
                 p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
                 isNativeDetected: p => p == DisplayProvider.Antigravity,
                 isModelPinned: DrawerStore.Shared.IsModelPinned);
-            Expect(awayGpt == AgentPresence.Closed, "Plan B: uninstalled GPT with AGY 3P and no GPT session sleeps (Closed)");
+            Expect(awayGpt is null, "Plan A: uninstalled GPT with linked Antigravity pool stays awake while AGY is Open");
 
             // 2. 用户在抽屉右键菜单隐藏未装 Claude
             DrawerStore.Shared.SetModelShown(DisplayProvider.Claude, shown: false, nativeDetected: false);
@@ -580,8 +583,8 @@ public static class ModelFirstStage1Tests
             Expect(visibilityEvents == 0,
                 $"CRITICAL: re-checking uninstalled model MUST fire 0 ProviderVisibilityStore events (got {visibilityEvents})");
 
-            // 哪怕此时没有 AGY 3P 池且无会话，手动固定的未装模型仍常驻抽屉，
-            // 方案 B 下无活跃/15m 会话时自然入睡（Closed），同时原生 IsShown 恒为 false。
+            // 哪怕此时没有 Antigravity 关联池且无会话，手动固定的未装模型仍常驻抽屉，
+            // 方案 A 下无供电宿主（无原生、无池、无活跃/15m 会话）时自然入睡（Closed），同时原生 IsShown 恒为 false。
             var visiblePinnedWithoutPool = RoutedActivity.VisibleCharacters(
                 DisplayProviders.All,
                 PetRoutingMode.ByModel,
@@ -600,7 +603,7 @@ public static class ModelFirstStage1Tests
                 hasLinkedQuotaPool: _ => false,
                 isNativeDetected: _ => false,
                 isModelPinned: DrawerStore.Shared.IsModelPinned);
-            Expect(awayPinned == AgentPresence.Closed, "Plan B: manually pinned uninstalled Claude with no session sleeps (Closed)");
+            Expect(awayPinned == AgentPresence.Closed, "Plan A: manually pinned uninstalled Claude with no supplying host sleeps (Closed)");
 
             // 4. 持久化往返校验（NativeAOT 源生成 List<string>）
             Preferences.Forget();

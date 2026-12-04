@@ -251,8 +251,10 @@ public static class StatusCards
 
     private static string TrayPoolLabel(DisplayProvider provider, StatusQuotaSource source, PetRoutingMode mode) => source.PoolId switch
     {
-        QuotaPoolIds.AgyGemini => ProviderIdentity.CharacterDisplayName(DisplayProvider.Antigravity, mode),
-        QuotaPoolIds.AgyThirdParty => "AGY 3P",
+        QuotaPoolIds.AgyGemini => mode == PetRoutingMode.ByModel
+            ? "AGY Gemini"
+            : ProviderIdentity.CharacterDisplayName(DisplayProvider.Antigravity, mode),
+        QuotaPoolIds.AgyThirdParty => "AGY Claude/GPT",
         QuotaPoolIds.Claude => "Claude",
         QuotaPoolIds.Codex => "Codex",
         QuotaPoolIds.Kimi => "Kimi",

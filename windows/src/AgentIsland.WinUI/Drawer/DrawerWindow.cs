@@ -290,7 +290,11 @@ internal sealed partial class DrawerWindow : Window
             _stats = new DrawerStats(statsPath);
         }
 
-        Watch(ProviderVisibilityStore.Shared, Layout);
+        Watch(ProviderVisibilityStore.Shared, () =>
+        {
+            Layout();
+            if (DrawerStore.Shared.PetRoutingMode == PetRoutingMode.ByModel) Poll();
+        });
         _subscriptions.Watch(DrawerStore.Shared, (_, e) => _queue.TryEnqueue(() =>
         {
             if (_closed) return;
@@ -330,15 +334,18 @@ internal sealed partial class DrawerWindow : Window
             if (RosterNeedsRelayout()) Layout();
             RefreshCard();
         });
-        Watch(AntigravityUsageStore.Shared, () =>
+        _subscriptions.Watch(AntigravityUsageStore.Shared, (_, e) => _queue.TryEnqueue(() =>
         {
-            if (RosterNeedsRelayout())
+            if (_closed) return;
+            var relayout = RosterNeedsRelayout();
+            if (relayout) Layout();
+            if (relayout || (DrawerStore.Shared.PetRoutingMode == PetRoutingMode.ByModel
+                && e.PropertyName is null or "" or nameof(AntigravityUsageStore.Snapshot) or nameof(AntigravityUsageStore.ErrorCaption)))
             {
-                Layout();
                 Poll();
             }
             RefreshCard();
-        });
+        }));
         Watch(QuotaDisplayModeStore.Shared, RefreshCard);
         Watch(TokenCountModeStore.Shared, RefreshCard);
         Watch(CostStore.Shared, RefreshCard);

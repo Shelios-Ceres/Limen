@@ -795,10 +795,10 @@ public static class StatusTaskRows
             return null;
         if (input.AgySnapshot is not { } snapshot) return null;
         if (snapshot.ThirdPartyFiveHour is null && snapshot.ThirdPartyWeekly is null) return null;
-        // 严格要求 AGY 3P 已有有效读数，避免 AGY 未登录或纯空白同步态刷到 Claude / GPT 卡上。
+        // 严格要求 Antigravity 非 Gemini 池已有有效读数，避免 AGY 未登录或纯空白同步态刷到 Claude / GPT 卡上。
         return BuildAgyPoolSource(
             QuotaPoolIds.AgyThirdParty,
-            "AGY 3P",
+            "Antigravity",
             isNativeDirect: false,
             requireReading: true,
             snapshot.ThirdPartyFiveHour,

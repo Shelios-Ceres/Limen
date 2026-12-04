@@ -96,13 +96,15 @@ public static class RoutedActivity
         Away(character, mode, sessions, presence, now,
             hasLinkedQuotaPool: null, isNativeDetected: null, isModelPinned: null);
 
-    /// 扩展版 Away（方案 B + 15 分钟跨宿主清醒余热）：
-    /// ByModel 下全部 6 个模型槽位统一规则——isModelPinned 与 hasLinkedQuotaPool 仅保抽屉可见，
-    /// 绝不再无条件撑醒宠物：
-    /// 1) 原生宿主已安装（isNativeDetected == null 按兼容视为已安装）且原生 Open → 清醒（null）；
-    /// 2) 存在路由到该模型的活跃或 <15 分钟余热跨宿主会话且该跨宿主 Open → 清醒（null）；
-    /// 3) 其余情况取「已安装原生宿主 ∪ 最近 <15 分钟有路由会话的跨宿主」中最在场的非 Open 状态，
-    ///    集合为空时返回 AgentPresence.Closed 驱动宠物进入休息（Zzz）。
+    /// 扩展版 Away（方案 A：跟供电宿主在场走 + 15 分钟跨宿主清醒余热）：
+    /// ByModel 下全部 6 个模型槽位统一规则——手动 isModelPinned 仅保抽屉可见，绝不无条件撑醒宠物。
+    /// 在场供电宿主集合 effectiveHosts =
+    ///   (原生宿主已检测 ? { 原生宿主 } : ∅)
+    ///   ∪ (hasLinkedQuotaPool(canonical) ? { Antigravity } : ∅)
+    ///   ∪ { 路由到该模型的活跃或 <15 分钟余热跨宿主会话的真实宿主 }。
+    /// 1) effectiveHosts 中任一宿主窗口为 Open → 返回 null（清醒 Idle）；
+    /// 2) effectiveHosts 非空但全非 Open → 返回最在场的离场态（Minimized < Hidden < Closed）；
+    /// 3) effectiveHosts 为空 → 返回 AgentPresence.Closed 驱动宠物进入休眠（Zzz）。
     public static AgentPresence? Away(
         DisplayProvider character,
         PetRoutingMode mode,
@@ -114,6 +116,31 @@ public static class RoutedActivity
         Func<DisplayProvider, bool>? isModelPinned = null)
     {
         var canonical = character.Character();
+        var tools = EffectiveHosts(canonical, mode, sessions, now, hasLinkedQuotaPool, isNativeDetected);
+        if (tools.Count == 0) return AgentPresence.Closed;
+        var most = tools.Select(tool => presence.TryGetValue(tool, out var p) ? p : AgentPresence.Open).Min();
+        return most == AgentPresence.Open ? null : most;
+    }
+
+    /// True when the character has at least one supplying host in its effective host set
+    /// (installed native host, linked cross-host quota pool host, or active / <15m cross-host session host).
+    public static bool HasEffectiveHost(
+        DisplayProvider character,
+        PetRoutingMode mode,
+        IEnumerable<ScannedSession> sessions,
+        DateTimeOffset? now,
+        Func<DisplayProvider, bool>? hasLinkedQuotaPool,
+        Func<DisplayProvider, bool>? isNativeDetected = null) =>
+        EffectiveHosts(character.Character(), mode, sessions, now, hasLinkedQuotaPool, isNativeDetected).Count > 0;
+
+    private static HashSet<TriggerTool> EffectiveHosts(
+        DisplayProvider canonical,
+        PetRoutingMode mode,
+        IEnumerable<ScannedSession> sessions,
+        DateTimeOffset? now,
+        Func<DisplayProvider, bool>? hasLinkedQuotaPool,
+        Func<DisplayProvider, bool>? isNativeDetected)
+    {
         var tools = new HashSet<TriggerTool>();
 
         if (mode == PetRoutingMode.ByHost)
@@ -127,17 +154,20 @@ public static class RoutedActivity
             {
                 tools.Add(canonical.ToTriggerTool());
             }
-
-            var hostMost = tools.Select(tool => presence.TryGetValue(tool, out var p) ? p : AgentPresence.Open).Min();
-            return hostMost == AgentPresence.Open ? null : hostMost;
+            return tools;
         }
 
-        // ByModel: 6 个模型槽位完全统一，不再硬编码把 Cursor 绑死到 Grok，也不因 pinned/quota 无条件永醒。
+        // ByModel: 6 个模型槽位完全统一，不再硬编码把 Cursor 绑死到 Grok，也不因 pinned 无条件永醒。
         var nativeTool = canonical.ToTriggerTool();
         var nativeInstalled = isNativeDetected is null || isNativeDetected(canonical);
         if (nativeInstalled)
         {
             tools.Add(nativeTool);
+        }
+
+        if (hasLinkedQuotaPool?.Invoke(canonical) == true)
+        {
+            tools.Add(TriggerTool.Antigravity);
         }
 
         foreach (var session in ActivityMonitor.LatestSessions(sessions))
@@ -149,13 +179,11 @@ public static class RoutedActivity
             tools.Add(session.Tool);
         }
 
-        if (tools.Count == 0) return AgentPresence.Closed;
-        var most = tools.Select(tool => presence.TryGetValue(tool, out var p) ? p : AgentPresence.Open).Min();
-        return most == AgentPresence.Open ? null : most;
+        return tools;
     }
 
     /// True when a character under ByModel is backed by an active cross-host quota pool
-    /// (currently AGY 3P for Claude / GPT) whose host app (Antigravity) is currently Open.
+    /// (currently Antigravity Claude/GPT pool) whose host app (Antigravity) is currently Open.
     public static bool HasOnlineCrossHostQuotaPool(
         DisplayProvider character,
         PetRoutingMode mode,
@@ -168,23 +196,33 @@ public static class RoutedActivity
         return presence.TryGetValue(TriggerTool.Antigravity, out var agy) && agy == AgentPresence.Open;
     }
 
-    /// Localized reason why a resting character is asleep.
-    /// Under ByModel, Closed characters whose native host is uninstalled or backed by an online
-    /// cross-host quota pool show neutral "Sleeping" / "休眠中" instead of "App closed".
+    /// Localized reason why a resting character is asleep (Plan A).
+    /// Under ByModel, Closed characters with no effective supplying host (e.g. manually pinned
+    /// uninstalled model with no quota pool and no recent cross-host session) show neutral
+    /// "Sleeping" / "休眠中"; otherwise Closed reflects the supplying host app being closed.
+    public static string RestDetail(
+        AgentPresence rest,
+        DisplayProvider character,
+        PetRoutingMode mode,
+        bool hasEffectiveHost,
+        bool grokBotInstalled) => L10n.Tr(rest switch
+    {
+        AgentPresence.Closed when mode == PetRoutingMode.ByModel && !hasEffectiveHost
+            => "Resting (dormant)",
+        AgentPresence.Closed => AgentPresences.ClosedLine(character, grokBotInstalled),
+        AgentPresence.Minimized => "Minimized",
+        _ => "In the tray",
+    });
+
+    /// Backward-compatible overload forwarding to the Plan A RestDetail contract.
     public static string RestDetail(
         AgentPresence rest,
         DisplayProvider character,
         PetRoutingMode mode,
         bool nativeDetected,
         bool hasOnlineCrossHostQuotaPool,
-        bool grokBotInstalled) => L10n.Tr(rest switch
-    {
-        AgentPresence.Closed when mode == PetRoutingMode.ByModel && (!nativeDetected || hasOnlineCrossHostQuotaPool)
-            => "Resting (dormant)",
-        AgentPresence.Closed => AgentPresences.ClosedLine(character, grokBotInstalled),
-        AgentPresence.Minimized => "Minimized",
-        _ => "In the tray",
-    });
+        bool grokBotInstalled) =>
+        RestDetail(rest, character, mode, hasEffectiveHost: nativeDetected || hasOnlineCrossHostQuotaPool, grokBotInstalled);
 
     /// Whether a rest-detail caption adds non-redundant context next to CardPhase in Settings' ModelSection.
     /// Avoids duplicate wording such as "睡觉中 · 休眠中" or "Sleeping · Sleeping".
