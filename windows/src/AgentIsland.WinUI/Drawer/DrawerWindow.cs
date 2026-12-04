@@ -449,6 +449,9 @@ internal sealed partial class DrawerWindow : Window
         return (activity.Phase, activity.Detail);
     }
 
+    /// Fired whenever any character transitions between awake (Rest == null) and resting (Rest != null).
+    public event Action? RestStateChanged;
+
     /// Why the provider's character rests, or null while it doesn't.
     public AgentPresence? RestOf(DisplayProvider provider) => _bots.FirstOrDefault(b => b.Provider == provider.Character())?.Rest;
 

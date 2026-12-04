@@ -68,8 +68,10 @@ internal sealed partial class DrawerWindow
             });
             if (_closed) return;
             var seconds = _clock.Elapsed.TotalSeconds;
+            var presenceChanged = false;
             if (presence is not null)
             {
+                presenceChanged = PresenceChanged(_presence, presence);
                 _presence = presence;
                 _presenceAt = seconds;
             }
@@ -99,15 +101,18 @@ internal sealed partial class DrawerWindow
             }
             // ByModel 模式下动态路由宠物随会话出现/消失平滑入场与退场。
             if (RosterNeedsRelayout()) Layout();
+            var anyRestToggled = false;
             foreach (var bot in _bots)
             {
                 var activity = _activity.ForCharacter(bot.Provider);
                 recounted |= bot.Running != activity.Running && (_cardBot is null || _cardBot == bot);
                 bot.Running = activity.Running;
-                Offer(bot, activity.Phase, activity.Detail, seconds, activity.Phase == AgentPhase.Idle ? Away(bot) : null);
+                anyRestToggled |= Offer(bot, activity.Phase, activity.Detail, seconds, activity.Phase == AgentPhase.Idle ? Away(bot, now) : null);
             }
-            // A task can start or end without the shown phase changing.
-            if (recounted) RefreshCard();
+            if (anyRestToggled) RestStateChanged?.Invoke();
+            // A task can start or end without the shown phase changing, or another host's
+            // presence can flip a resting card's neutral "Sleeping" caption to "App closed".
+            if (recounted || presenceChanged) RefreshCard();
             // 卡开着时每 5 秒换一次缓存率和速度：读数变了，或者速度因为太久没有新输出该藏了。
             else if (_card.IsOpen && (metricsChanged || seconds - _metricsCardAt >= SessionMetricsStore.Interval.TotalSeconds))
             {
@@ -133,28 +138,32 @@ internal sealed partial class DrawerWindow
 
     /// A shown phase stays at least MinDwellSeconds so quick tool bursts do
     /// not flicker, unless the new phase outranks it (asking, errors).
-    private void Offer(Bot bot, AgentPhase phase, string? detail, double now, AgentPresence? rest)
+    /// Returns true when bot.Rest toggled between null and non-null.
+    private bool Offer(Bot bot, AgentPhase phase, string? detail, double now, AgentPresence? rest)
     {
         if (phase == bot.Phase)
         {
             var changed = detail != bot.Detail;
             bot.Detail = detail;
+            var restToggled = false;
             if (rest != bot.Rest)
             {
                 // Its agent's app went out of sight or came back.
+                restToggled = (rest is not null) != (bot.Rest is not null);
                 bot.Rest = rest;
                 DebugTrace.Write($"rest {bot.Provider} {rest?.ToString() ?? "over"}");
                 Show(bot, "idle", "idle");
                 changed = true;
             }
             if (changed) RefreshCardFor(bot.Provider);
-            return;
+            return restToggled;
         }
         var dwellOver = now - bot.PhaseSince >= MinDwellSeconds;
         var outranks = AgentPhases.Priority(phase) < AgentPhases.Priority(bot.Phase);
-        if (!dwellOver && !outranks) return;
+        if (!dwellOver && !outranks) return false;
         bot.Phase = phase;
         bot.Detail = detail;
+        var restStateToggled = (rest is not null) != (bot.Rest is not null);
         if (rest != bot.Rest) DebugTrace.Write($"rest {bot.Provider} {rest?.ToString() ?? "over"}");
         bot.Rest = rest;
         bot.PhaseSince = now;
@@ -162,6 +171,7 @@ internal sealed partial class DrawerWindow
         var theme = _theme;
         Show(bot, DrawerLooks.Entry(phase, theme), phase == AgentPhase.Idle ? "idle" : DrawerLooks.Hold(phase, theme));
         RefreshCardFor(bot.Provider);
+        return restStateToggled;
     }
 
     /// Puts a character into a state on the game loop. A resting one takes
@@ -227,32 +237,62 @@ internal sealed partial class DrawerWindow
 
     private static readonly bool DebugRest = Environment.GetEnvironmentVariable("AGENTISLAND_DEBUG_REST") == "1";
 
+    private static bool PresenceChanged(
+        IReadOnlyDictionary<TriggerTool, AgentPresence> previous,
+        IReadOnlyDictionary<TriggerTool, AgentPresence> current)
+    {
+        if (previous.Count != current.Count) return true;
+        foreach (var (tool, state) in current)
+        {
+            if (!previous.TryGetValue(tool, out var old) || old != state) return true;
+        }
+        return false;
+    }
+
     /// Why an idle character rests: every contributing host app closed or out of sight;
-    /// null while any is on screen. Under ByModel, active cross-host sessions contribute
-    /// their real host's presence so an uninstalled native host never forces sleep.
+    /// null while any is on screen. Under ByModel, active or <15m cross-host sessions contribute
+    /// their real host's presence; otherwise the character rests uniformly under Plan B.
     /// AGENTISLAND_DEBUG_REST=1 rests every idle character.
-    private AgentPresence? Away(Bot bot)
+    private AgentPresence? Away(Bot bot, DateTimeOffset now)
     {
         if (DebugRest) return AgentPresence.Minimized;
-        var store = DrawerStore.Shared;
-        var mode = store.PetRoutingMode;
-        var quotaInput = mode == PetRoutingMode.ByModel ? QuotaPoolInput.FromStores() : null;
+        var mode = DrawerStore.Shared.PetRoutingMode;
+        Func<DisplayProvider, bool> isNativeDetected = mode == PetRoutingMode.ByModel
+            ? p => ProviderVisibilityStore.Shared.IsDetected(p.Character())
+            : ProviderVisibilityStore.Shared.IsCharacterDetected;
         return RoutedActivity.Away(
             bot.Provider,
             mode,
             ActivityMonitor.Shared.Sessions,
             _presence,
-            DateTimeOffset.UtcNow,
-            quotaInput is null ? null : p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
-            ProviderVisibilityStore.Shared.IsCharacterDetected,
-            mode == PetRoutingMode.ByModel ? store.IsModelPinned : null);
+            now,
+            hasLinkedQuotaPool: null,
+            isNativeDetected,
+            isModelPinned: null);
     }
 
-    /// Why a character rests, in words; Grok's shared character names its apps.
-    public static string RestDetail(AgentPresence rest, DisplayProvider character) => L10n.Tr(rest switch
+    /// Why a character rests, in words; under ByModel, uninstalled native hosts and
+    /// closed native hosts backed by an online cross-host quota pool show neutral "Sleeping" / "休眠中".
+    public static string RestDetail(AgentPresence rest, DisplayProvider character) =>
+        RestDetail(rest, character, App.Current.Drawer?.PresenceSnapshot());
+
+    internal static string RestDetail(
+        AgentPresence rest,
+        DisplayProvider character,
+        IReadOnlyDictionary<TriggerTool, AgentPresence>? presence)
     {
-        AgentPresence.Closed => AgentPresences.ClosedLine(character, GrokBot.Installed),
-        AgentPresence.Minimized => "Minimized",
-        _ => "In the tray",
-    });
+        var mode = DrawerStore.Shared.PetRoutingMode;
+        var nativeDetected = mode == PetRoutingMode.ByModel
+            ? ProviderVisibilityStore.Shared.IsDetected(character.Character())
+            : ProviderVisibilityStore.Shared.IsCharacterDetected(character);
+        var hasOnlineCrossHostPool = false;
+        if (mode == PetRoutingMode.ByModel && rest == AgentPresence.Closed && presence is not null)
+        {
+            var quotaInput = QuotaPoolInput.FromStores();
+            hasOnlineCrossHostPool = RoutedActivity.HasOnlineCrossHostQuotaPool(
+                character, mode, presence, p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput));
+        }
+        return RoutedActivity.RestDetail(
+            rest, character, mode, nativeDetected, hasOnlineCrossHostPool, GrokBot.Installed);
+    }
 }

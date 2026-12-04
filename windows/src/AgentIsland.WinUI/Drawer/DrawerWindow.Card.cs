@@ -72,7 +72,7 @@ internal sealed partial class DrawerWindow
             Quota = StatusTaskRows.Quota(bot.Provider, mode),
             Loading = !ActivityMonitor.Shared.HasScanned,
             Warnings = AgentReports.Warnings(bot.Provider),
-            Away = bot.Rest is { } rest ? RestDetail(rest, bot.Provider) : null,
+            Away = bot.Rest is { } rest ? RestDetail(rest, bot.Provider, _presence) : null,
         };
         return RoutedActivity.SanitizeCardForRouting(
             card, mode, ProviderVisibilityStore.Shared.IsCharacterDetected(bot.Provider));

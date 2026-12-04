@@ -71,7 +71,8 @@ public static class SharedSubscriptionTests
             {
                 L10n.Current = language;
                 var texts = new List<string>();
-                texts.Add(L10n.Tr("Grok and Grok Build desktop closed"));
+                texts.Add(L10n.Tr(AgentPresences.ClosedLine(DisplayProvider.Grok, grokBotInstalled: false)));
+                texts.Add(L10n.Tr(AgentPresences.ClosedLine(DisplayProvider.Grok, grokBotInstalled: true)));
                 texts.Add(L10n.Tr("Grok and Grok Build desktop"));
                 var named = texts.Where(t => t.Contains("Cursor", StringComparison.OrdinalIgnoreCase)).ToList();
                 Expect(named.Count == 0, $"{language}: " + string.Join(" | ", named));

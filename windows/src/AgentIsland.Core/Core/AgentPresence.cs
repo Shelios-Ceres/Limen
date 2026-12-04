@@ -221,12 +221,11 @@ public static class AgentPresences
     public static IReadOnlySet<TriggerTool> ProcessesGone() => AgentProcesses.Gone();
 
     /// The line for a character whose every app is closed. Grok's shared
-    /// character names its apps, Grok Bot only where it is installed. A
-    /// no-break space keeps Grok Bot's name whole where the line wraps.
+    /// character names Grok Bot only where it is installed. A no-break space
+    /// keeps Grok Bot's name whole where the line wraps.
     public static string ClosedLine(DisplayProvider character, bool grokBotInstalled) => character switch
     {
-        DisplayProvider.Grok when grokBotInstalled => "Grok, Grok\u00A0Bot and Grok Build desktop closed",
-        DisplayProvider.Grok => "Grok and Grok Build desktop closed",
+        DisplayProvider.Grok when grokBotInstalled => "Grok and Grok\u00A0Bot closed",
         _ => "App closed",
     };
 

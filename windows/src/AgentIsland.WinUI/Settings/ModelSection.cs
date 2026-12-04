@@ -253,8 +253,16 @@ internal sealed class ModelSection : IDisposable
         var theme = Looks.Pixel ? CharacterTheme.Pixel : CharacterTheme.Classic;
         var phaseLabel = DrawerLooks.CardPhase(phase, rest is not null, theme);
         var parts = new List<string> { phaseLabel };
-        if ((rest is { } why ? Drawer.DrawerWindow.RestDetail(why, _provider) : detail) is { Length: > 0 } shown)
+        if (rest is { } why)
+        {
+            var restDetail = Drawer.DrawerWindow.RestDetail(why, _provider);
+            if (RoutedActivity.ShouldAppendRestDetail(phaseLabel, restDetail))
+                parts.Add(restDetail);
+        }
+        else if (detail is { Length: > 0 } shown)
+        {
             parts.Add(shown);
+        }
 
         var lead = routed.FirstOrDefault();
         if (lead is not null)

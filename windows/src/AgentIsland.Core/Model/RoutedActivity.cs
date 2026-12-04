@@ -13,9 +13,13 @@ public sealed record RoutedEvaluation(
 /// uninstalled or hidden native hosts are never triggered by cross-host routing.
 public static class RoutedActivity
 {
-    /// How long an Idle routed session keeps its target character visible / awake
+    /// How long an Idle routed session keeps its target character visible in the drawer
     /// while its host app remains open (matches SessionScanner.ColdAge).
     public static readonly TimeSpan RoutedIdleHold = TimeSpan.FromHours(1);
+
+    /// How long an Idle cross-host session keeps its target character awake after finishing
+    /// (strictly half-open: now - session.Modified < CrossHostAwakeHold) while its host is Open.
+    public static readonly TimeSpan CrossHostAwakeHold = TimeSpan.FromMinutes(15);
 
     /// Computes drawer-level character visibility requests without altering
     /// ProviderVisibilityStore.IsShown or IsDetected.
@@ -92,8 +96,13 @@ public static class RoutedActivity
         Away(character, mode, sessions, presence, now,
             hasLinkedQuotaPool: null, isNativeDetected: null, isModelPinned: null);
 
-    /// 扩展版 Away：ByModel 下，未安装原生宿主但因关联跨宿主额度池（如 AGY 3P）或用户固定常驻抽屉的
-    /// 模型宠物，空闲时呈现正常 Idle（返回 null），绝不被原生 AgentPresence 压睡或显示 "App closed"。
+    /// 扩展版 Away（方案 B + 15 分钟跨宿主清醒余热）：
+    /// ByModel 下全部 6 个模型槽位统一规则——isModelPinned 与 hasLinkedQuotaPool 仅保抽屉可见，
+    /// 绝不再无条件撑醒宠物：
+    /// 1) 原生宿主已安装（isNativeDetected == null 按兼容视为已安装）且原生 Open → 清醒（null）；
+    /// 2) 存在路由到该模型的活跃或 <15 分钟余热跨宿主会话且该跨宿主 Open → 清醒（null）；
+    /// 3) 其余情况取「已安装原生宿主 ∪ 最近 <15 分钟有路由会话的跨宿主」中最在场的非 Open 状态，
+    ///    集合为空时返回 AgentPresence.Closed 驱动宠物进入休息（Zzz）。
     public static AgentPresence? Away(
         DisplayProvider character,
         PetRoutingMode mode,
@@ -105,39 +114,84 @@ public static class RoutedActivity
         Func<DisplayProvider, bool>? isModelPinned = null)
     {
         var canonical = character.Character();
-        if (mode == PetRoutingMode.ByModel
-            && isNativeDetected is not null
-            && !isNativeDetected(canonical)
-            && ((hasLinkedQuotaPool?.Invoke(canonical) ?? false) || (isModelPinned?.Invoke(canonical) ?? false)))
-        {
-            return null;
-        }
-
         var tools = new HashSet<TriggerTool>();
-        if (canonical == DisplayProvider.Grok)
-        {
-            tools.Add(TriggerTool.Grok);
-            tools.Add(TriggerTool.Cursor);
-        }
-        else
-        {
-            tools.Add(canonical.ToTriggerTool());
-        }
 
-        if (mode == PetRoutingMode.ByModel)
+        if (mode == PetRoutingMode.ByHost)
         {
-            foreach (var session in ActivityMonitor.LatestSessions(sessions))
+            if (canonical == DisplayProvider.Grok)
             {
-                if (ModelFamilyRouter.Route(session.Tool, session.Model, PetRoutingMode.ByModel) != canonical)
-                    continue;
-                if (!IsSessionEligibleForPresence(session, now)) continue;
-                tools.Add(session.Tool);
+                tools.Add(TriggerTool.Grok);
+                tools.Add(TriggerTool.Cursor);
             }
+            else
+            {
+                tools.Add(canonical.ToTriggerTool());
+            }
+
+            var hostMost = tools.Select(tool => presence.TryGetValue(tool, out var p) ? p : AgentPresence.Open).Min();
+            return hostMost == AgentPresence.Open ? null : hostMost;
         }
 
+        // ByModel: 6 个模型槽位完全统一，不再硬编码把 Cursor 绑死到 Grok，也不因 pinned/quota 无条件永醒。
+        var nativeTool = canonical.ToTriggerTool();
+        var nativeInstalled = isNativeDetected is null || isNativeDetected(canonical);
+        if (nativeInstalled)
+        {
+            tools.Add(nativeTool);
+        }
+
+        foreach (var session in ActivityMonitor.LatestSessions(sessions))
+        {
+            if (session.Tool == nativeTool) continue;
+            if (ModelFamilyRouter.Route(session.Tool, session.Model, PetRoutingMode.ByModel) != canonical)
+                continue;
+            if (!IsSessionEligibleForAwakeHold(session, now)) continue;
+            tools.Add(session.Tool);
+        }
+
+        if (tools.Count == 0) return AgentPresence.Closed;
         var most = tools.Select(tool => presence.TryGetValue(tool, out var p) ? p : AgentPresence.Open).Min();
         return most == AgentPresence.Open ? null : most;
     }
+
+    /// True when a character under ByModel is backed by an active cross-host quota pool
+    /// (currently AGY 3P for Claude / GPT) whose host app (Antigravity) is currently Open.
+    public static bool HasOnlineCrossHostQuotaPool(
+        DisplayProvider character,
+        PetRoutingMode mode,
+        IReadOnlyDictionary<TriggerTool, AgentPresence> presence,
+        Func<DisplayProvider, bool>? hasLinkedQuotaPool)
+    {
+        if (mode != PetRoutingMode.ByModel || hasLinkedQuotaPool is null) return false;
+        var canonical = character.Character();
+        if (!hasLinkedQuotaPool(canonical)) return false;
+        return presence.TryGetValue(TriggerTool.Antigravity, out var agy) && agy == AgentPresence.Open;
+    }
+
+    /// Localized reason why a resting character is asleep.
+    /// Under ByModel, Closed characters whose native host is uninstalled or backed by an online
+    /// cross-host quota pool show neutral "Sleeping" / "休眠中" instead of "App closed".
+    public static string RestDetail(
+        AgentPresence rest,
+        DisplayProvider character,
+        PetRoutingMode mode,
+        bool nativeDetected,
+        bool hasOnlineCrossHostQuotaPool,
+        bool grokBotInstalled) => L10n.Tr(rest switch
+    {
+        AgentPresence.Closed when mode == PetRoutingMode.ByModel && (!nativeDetected || hasOnlineCrossHostQuotaPool)
+            => "Resting (dormant)",
+        AgentPresence.Closed => AgentPresences.ClosedLine(character, grokBotInstalled),
+        AgentPresence.Minimized => "Minimized",
+        _ => "In the tray",
+    });
+
+    /// Whether a rest-detail caption adds non-redundant context next to CardPhase in Settings' ModelSection.
+    /// Avoids duplicate wording such as "睡觉中 · 休眠中" or "Sleeping · Sleeping".
+    public static bool ShouldAppendRestDetail(string phaseLabel, string? restDetail) =>
+        !string.IsNullOrWhiteSpace(restDetail)
+        && !string.Equals(restDetail, phaseLabel, StringComparison.OrdinalIgnoreCase)
+        && !string.Equals(restDetail, L10n.Tr("Resting (dormant)"), StringComparison.OrdinalIgnoreCase);
 
     /// Aggregates multi-host sessions into a DrawerActivityFrame under ByModel routing.
     /// Each host represented inside a target character's bucket is classified using its
@@ -330,9 +384,9 @@ public static class RoutedActivity
         return presence.TryGetValue(session.Tool, out var p) && p == AgentPresence.Open;
     }
 
-    private static bool IsSessionEligibleForPresence(ScannedSession session, DateTimeOffset? now) =>
+    private static bool IsSessionEligibleForAwakeHold(ScannedSession session, DateTimeOffset? now) =>
         session.Status != ActivityState.Idle
         || session.UnreadMail.Count > 0
         || now is not { } current
-        || current - session.Modified <= RoutedIdleHold;
+        || current - session.Modified < CrossHostAwakeHold;
 }

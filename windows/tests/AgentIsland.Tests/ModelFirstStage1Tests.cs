@@ -518,7 +518,8 @@ public static class ModelFirstStage1Tests
 
         try
         {
-            // 1. 初始状态：未装原生 Claude & GPT 因 AGY 3P 池自动出现在抽屉，且不被原生 Closed 压睡
+            // 1. 初始状态：未装原生 Claude & GPT 因 AGY 3P 池自动出现在抽屉；
+            //    方案 B 下无跨宿主 Claude/GPT 会话时自然入睡（Closed），不再无条件 24×7 睁眼。
             var visibleInitial = RoutedActivity.VisibleCharacters(
                 DisplayProviders.All,
                 PetRoutingMode.ByModel,
@@ -540,7 +541,7 @@ public static class ModelFirstStage1Tests
                 p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
                 isNativeDetected: p => p == DisplayProvider.Antigravity,
                 isModelPinned: DrawerStore.Shared.IsModelPinned);
-            Expect(awayClaude is null, "uninstalled Claude held by AGY 3P stays awake (Idle), never pressed to sleep as App closed");
+            Expect(awayClaude == AgentPresence.Closed, "Plan B: uninstalled Claude with AGY 3P and no Claude session sleeps (Closed)");
 
             var awayGpt = RoutedActivity.Away(
                 DisplayProvider.Codex, PetRoutingMode.ByModel,
@@ -548,7 +549,7 @@ public static class ModelFirstStage1Tests
                 p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
                 isNativeDetected: p => p == DisplayProvider.Antigravity,
                 isModelPinned: DrawerStore.Shared.IsModelPinned);
-            Expect(awayGpt is null, "uninstalled GPT held by AGY 3P stays awake (Idle)");
+            Expect(awayGpt == AgentPresence.Closed, "Plan B: uninstalled GPT with AGY 3P and no GPT session sleeps (Closed)");
 
             // 2. 用户在抽屉右键菜单隐藏未装 Claude
             DrawerStore.Shared.SetModelShown(DisplayProvider.Claude, shown: false, nativeDetected: false);
@@ -579,7 +580,8 @@ public static class ModelFirstStage1Tests
             Expect(visibilityEvents == 0,
                 $"CRITICAL: re-checking uninstalled model MUST fire 0 ProviderVisibilityStore events (got {visibilityEvents})");
 
-            // 哪怕此时没有 AGY 3P 池且无会话，手动固定的未装模型仍常驻抽屉且不被压睡，同时原生 IsShown 恒为 false
+            // 哪怕此时没有 AGY 3P 池且无会话，手动固定的未装模型仍常驻抽屉，
+            // 方案 B 下无活跃/15m 会话时自然入睡（Closed），同时原生 IsShown 恒为 false。
             var visiblePinnedWithoutPool = RoutedActivity.VisibleCharacters(
                 DisplayProviders.All,
                 PetRoutingMode.ByModel,
@@ -598,7 +600,7 @@ public static class ModelFirstStage1Tests
                 hasLinkedQuotaPool: _ => false,
                 isNativeDetected: _ => false,
                 isModelPinned: DrawerStore.Shared.IsModelPinned);
-            Expect(awayPinned is null, "manually pinned uninstalled Claude stays awake (Idle)");
+            Expect(awayPinned == AgentPresence.Closed, "Plan B: manually pinned uninstalled Claude with no session sleeps (Closed)");
 
             // 4. 持久化往返校验（NativeAOT 源生成 List<string>）
             Preferences.Forget();

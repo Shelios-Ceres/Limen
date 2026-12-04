@@ -247,9 +247,9 @@ public static class L10n
         ["Idle"] = "空闲",
         ["Resting"] = "休息中",
         ["Sleeping"] = "睡觉中",
+        ["Resting (dormant)"] = "休眠中",
         ["App closed"] = "应用已关闭",
-        ["Grok and Grok Build desktop closed"] = "Grok 和 Grok Build 桌面版都已关闭",
-        ["Grok, Grok\u00A0Bot and Grok Build desktop closed"] = "Grok、Grok\u00A0Bot 和 Grok Build 桌面版都已关闭",
+        ["Grok and Grok\u00A0Bot closed"] = "Grok 和 Grok\u00A0Bot 都已关闭",
         ["Minimized"] = "已最小化",
         ["In the tray"] = "在托盘中",
         ["Shape"] = "形状",
@@ -645,5 +645,6 @@ public static class L10n
         ["Model unavailable"] = "Model unavailable",
         ["Connection dropped"] = "Connection dropped",
         ["Reconnecting · attempt {0}"] = "Reconnecting · attempt {0}",
+        ["Resting (dormant)"] = "Sleeping",
     };
 }

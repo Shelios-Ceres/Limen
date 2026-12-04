@@ -139,4 +139,11 @@ public static class DrawerLooks
         if (away) return L10n.Tr(theme == CharacterTheme.Pixel ? "Sleeping" : "Resting");
         return PhaseLabel(phase);
     }
+
+    /// Status label for a character row in the tray's Models/Agents submenu.
+    /// Resting idle characters show the dormant/sleeping label instead of "Idle".
+    public static string TrayMenuPhaseLabel(AgentPhase phase, AgentPresence? rest) =>
+        phase == AgentPhase.Idle && rest is not null
+            ? L10n.Tr("Resting (dormant)")
+            : PhaseLabel(phase);
 }

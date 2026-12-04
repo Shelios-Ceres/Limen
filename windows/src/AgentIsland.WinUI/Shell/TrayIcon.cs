@@ -17,6 +17,7 @@ namespace AgentIsland.WinUI.Shell;
 internal sealed class TrayIcon : IDisposable
 {
     private readonly TaskbarIcon _icon;
+    private readonly Drawer.DrawerWindow? _drawer;
     private System.Drawing.Icon _image;
     private (string File, int Size) _imageKey;
     private readonly DispatcherQueue _queue = DispatcherQueue.GetForCurrentThread();
@@ -42,6 +43,8 @@ internal sealed class TrayIcon : IDisposable
         ActivityMonitor.Shared.PropertyChanged += OnDataChanged;
         ProviderVisibilityStore.Shared.PropertyChanged += OnDataChanged;
         DrawerStore.Shared.PropertyChanged += OnDrawerChanged;
+        _drawer = App.Current.Drawer;
+        if (_drawer is not null) _drawer.RestStateChanged += OnRestStateChanged;
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
         Update();
     }
@@ -107,7 +110,8 @@ internal sealed class TrayIcon : IDisposable
             && !(mode == PetRoutingMode.ByModel ? DrawerStore.Shared.IsModelHidden(provider) : ProviderVisibilityStore.Shared.IsHidden(provider))))
         {
             var phase = App.Current.Drawer?.PhaseOf(provider).Phase ?? AgentPhase.Idle;
-            var item = MenuHost.Item($"{ProviderIdentity.CharacterDisplayName(provider, mode)} · {DrawerLooks.PhaseLabel(phase)}", null,
+            var rest = App.Current.Drawer?.RestOf(provider);
+            var item = MenuHost.Item($"{ProviderIdentity.CharacterDisplayName(provider, mode)} · {DrawerLooks.TrayMenuPhaseLabel(phase, rest)}", null,
                 () => SettingsWindow.Open(provider));
             AutomationProperties.SetAutomationId(item, $"Tray.Agent.{provider.RawValue()}");
             agents.Items.Add(item);
@@ -123,6 +127,8 @@ internal sealed class TrayIcon : IDisposable
     public void Relocalize() => Update();
 
     private void OnDataChanged(object? sender, PropertyChangedEventArgs e) => _queue.TryEnqueue(Update);
+
+    private void OnRestStateChanged() => _queue.TryEnqueue(Update);
 
     /// The tooltip carries the busiest routed state and each visible physical
     /// quota pool (deduplicated by PoolId, honoring Remaining/Used mode).
@@ -187,6 +193,7 @@ internal sealed class TrayIcon : IDisposable
         ActivityMonitor.Shared.PropertyChanged -= OnDataChanged;
         ProviderVisibilityStore.Shared.PropertyChanged -= OnDataChanged;
         DrawerStore.Shared.PropertyChanged -= OnDrawerChanged;
+        if (_drawer is not null) _drawer.RestStateChanged -= OnRestStateChanged;
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
         _icon.Dispose();
         _image.Dispose();
