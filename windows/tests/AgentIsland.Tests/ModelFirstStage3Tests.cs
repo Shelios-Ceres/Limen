@@ -366,6 +366,33 @@ public static class ModelFirstStage3Tests
                 && afterLostHistory.TryGetValue(nameof(DisplayProvider.Grok), out var grokSentinel2)
                 && grokSentinel2.Today == 77_777,
                 "missing Cursor db with prior Cursor history blocks overwriting CostStore.modelTotals.v1");
+
+            // 4. Regression: missing Cursor state.vscdb must NOT trigger TaskScheduler.UnobservedTaskException on GC
+            var unobserved = new List<Exception>();
+            EventHandler<UnobservedTaskExceptionEventArgs> onUnobserved = (_, args) =>
+            {
+                lock (unobserved) unobserved.Add(args.Exception);
+                args.SetObserved();
+            };
+            TaskScheduler.UnobservedTaskException += onUnobserved;
+            try
+            {
+                static void RunOnceWithoutHoldingTask()
+                {
+                    var s = new CostStore();
+                    s.RefreshAsync().GetAwaiter().GetResult();
+                }
+                RunOnceWithoutHoldingTask();
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+            }
+            finally
+            {
+                TaskScheduler.UnobservedTaskException -= onUnobserved;
+            }
+            Expect(unobserved.Count == 0,
+                $"CostStore.Refresh without Cursor raises zero UnobservedTaskException (got {unobserved.Count})");
         }
         finally
         {

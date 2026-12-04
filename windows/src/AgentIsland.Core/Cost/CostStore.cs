@@ -346,8 +346,18 @@ public sealed class CostStore : INotifyPropertyChanged
         var cursorTask = Task.Run(() => CoreProfile.Time("cost scan cursor", () => CursorLogReader.Scan(lookback)));
         var kimiTask = Task.Run(() => CoreProfile.Time("cost scan kimi", () => KimiLogReader.Scan(lookback)));
         var deepSeekTask = Task.Run(() => CoreProfile.Time("cost scan deepseek", () => DeepSeekLogReader.Scan(lookback)));
-        return Task.WhenAll(claudeTask, codexTask, antigravityTask, grokTask, cursorTask, kimiTask, deepSeekTask).ContinueWith(_ =>
+        return Task.WhenAll(claudeTask, codexTask, antigravityTask, grokTask, cursorTask, kimiTask, deepSeekTask).ContinueWith(allTask =>
         {
+            // Observe the aggregate WhenAll task exception and every individual reader task's exception
+            // so expected missing-ledger errors (e.g. Cursor state.vscdb absent) never fire
+            // TaskScheduler.UnobservedTaskException on GC finalization.
+            _ = allTask.Exception;
+            _ = claudeTask.Exception;
+            _ = codexTask.Exception;
+            _ = antigravityTask.Exception;
+            _ = grokTask.Exception;
+            _ = kimiTask.Exception;
+            _ = deepSeekTask.Exception;
             var cursorDbExists = File.Exists(IslandPaths.CursorStateDb);
             var cursorClean = IsCursorScanClean(
                 cursorTask.IsCompletedSuccessfully,
