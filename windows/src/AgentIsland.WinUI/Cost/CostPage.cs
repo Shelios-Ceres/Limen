@@ -231,8 +231,13 @@ internal sealed partial class CostPage : IDisposable
         var shown = DrawerStore.Shared.Order.Where(p => p.HasCharacter() && ShouldShowModelCard(p)).ToList();
         var counted = shown.Where(HasLog).ToList();
         var slices = counted.Select(ModelSlice).ToList();
-        UpdatePeriodCaption(slices);
-        var page = new List<UIElement> { Totals(slices) };
+        var fallbackStamps = (shown.Count > 0 ? (IEnumerable<DisplayProvider>)shown : CostStore.ModelFamilies)
+            .Select(p => CostStore.Shared.SummaryForModel(p).AsOf)
+            .Where(asOf => asOf is not null)
+            .Select(asOf => asOf!.Value)
+            .ToList();
+        UpdatePeriodCaption(slices, fallbackStamps);
+        var page = new List<UIElement> { Totals(slices, anyModelScanned: fallbackStamps.Count > 0) };
         var cards = shown.Select(provider => counted.Contains(provider)
             ? AgentCard(slices.First(slice => slice.Provider == provider))
             : NoLogCard(provider, _showAgents)).ToList();
@@ -253,7 +258,7 @@ internal sealed partial class CostPage : IDisposable
         return summary.DailyHistory.Count > 0 || summary.MonthTokens > 0 || summary.TodayTokens > 0;
     }
 
-    private static string Scanned() => CostStore.Shared.LastUpdated is { } updated
+    private static string Scanned() => CostStore.Shared.LastModelUpdated is { } updated
         ? L10n.TrFormat("Last scanned {0}", Formatting.RelativeAgo(DateTimeOffset.Now - updated, L10n.IsChinese))
         : L10n.Tr("Not scanned yet");
 
@@ -283,7 +288,7 @@ internal sealed partial class CostPage : IDisposable
         return grid;
     }
 
-    private void UpdatePeriodCaption(IReadOnlyList<Slice> slices)
+    private void UpdatePeriodCaption(IReadOnlyList<Slice> slices, IReadOnlyList<DateTimeOffset> fallbackStamps)
     {
         var period = _period switch
         {
@@ -292,6 +297,7 @@ internal sealed partial class CostPage : IDisposable
             _ => UsageDisplayPeriod.Today,
         };
         var stamps = slices.Where(s => s.AsOf is not null).Select(s => s.AsOf!.Value).ToList();
+        if (stamps.Count == 0 && fallbackStamps.Count > 0) stamps = fallbackStamps.ToList();
         var ranges = stamps.Select(stamp => TokenDisplayText.PeriodRange(period, stamp)).Distinct().ToList();
         var dates = L10n.TrFormat("{0} · Local time zone: {1}",
             ranges.Count == 0 ? L10n.Tr("Not scanned yet") : string.Join(" / ", ranges),
@@ -480,13 +486,13 @@ internal sealed partial class CostPage : IDisposable
         return new StackPanel { Children = { line, Caption(Split(model), "TextFillColorTertiaryBrush") } };
     }
 
-    private UIElement Totals(IReadOnlyList<Slice> slices)
+    private UIElement Totals(IReadOnlyList<Slice> slices, bool anyModelScanned)
     {
         var billable = TokenCountModeStore.Shared.Mode == TokenCountMode.Billable;
         var spend = slices.Where(s => s.Dollars).Sum(s => s.Spend);
         var tokens = slices.Sum(s => billable ? s.Billable : s.Tokens);
         var busiest = slices.OrderByDescending(s => billable ? s.Billable : s.Tokens).FirstOrDefault();
-        var scanned = slices.Any(s => s.AsOf is not null);
+        var scanned = slices.Any(s => s.AsOf is not null) || anyModelScanned;
         var tokensFormat = L10n.Tr("{0} tokens");
         var stats = new List<FrameworkElement>();
         void Stat(string label, string value, string caption, DisplayProvider? face = null,

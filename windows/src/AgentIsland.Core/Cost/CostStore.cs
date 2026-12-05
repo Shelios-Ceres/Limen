@@ -42,6 +42,7 @@ public sealed class CostStore : INotifyPropertyChanged
     private volatile Dictionary<string, TokenTotals> _savedModelTotals;
     private volatile bool _everHadCursor;
     private DateTimeOffset? _lastUpdated;
+    private DateTimeOffset? _lastModelUpdated;
     private bool _scanning;
     private DateTimeOffset _scanStartedAt;
     private UiTimer? _pollTimer;
@@ -54,7 +55,8 @@ public sealed class CostStore : INotifyPropertyChanged
         _modelSummaries = ModelFamilies.ToDictionary(p => p, _ => ProviderCostSummary.Empty);
         _savedTotals = Preferences.Get<Dictionary<string, TokenTotals>>(TotalsKey) ?? new Dictionary<string, TokenTotals>();
         _savedModelTotals = Preferences.Get<Dictionary<string, TokenTotals>>(ModelTotalsKey) ?? new Dictionary<string, TokenTotals>();
-        _everHadCursor = _savedTotals.ContainsKey(nameof(DisplayProvider.Cursor));
+        _everHadCursor = _savedTotals.TryGetValue(nameof(DisplayProvider.Cursor), out var savedCursor)
+            && HasNonZeroTotals(savedCursor);
     }
 
     /// The figures a card shows: the live scan's, or until a provider's first
@@ -114,27 +116,64 @@ public sealed class CostStore : INotifyPropertyChanged
         return acc;
     }
 
-    private void SaveTotals(bool includeModels)
+    private void SaveTotals(IReadOnlySet<DisplayProvider>? committableFamilies, bool pruneCursor = false)
     {
+        // Capture legacy Grok+Cursor fallback before overwriting _savedTotals, so a first-run upgrade
+        // that partially commits the 5 non-Grok families on a Cursor failure does not drop Grok to null
+        // while a fresh install with no prior cardTotals.v1 still keeps Grok honestly null.
+        var legacyGrokFallback = _savedModelTotals.Count == 0
+            && committableFamilies is { Count: > 0 }
+            && !committableFamilies.Contains(DisplayProvider.Grok)
+            ? ResolveTotalsForModel(DisplayProvider.Grok, ProviderCostSummary.Empty, _savedModelTotals, _savedTotals)
+            : null;
+
         var totals = new Dictionary<string, TokenTotals>(_savedTotals);
+        var hostChanged = pruneCursor && totals.Remove(nameof(DisplayProvider.Cursor));
         foreach (var provider in DisplayProviders.All)
         {
-            if (Summary(provider).AsOf is not null && Totals(provider) is { } live) totals[provider.ToString()] = live;
-        }
-        _savedTotals = totals;
-        Preferences.Set(TotalsKey, totals);
-
-        if (!includeModels) return;
-        var modelTotals = new Dictionary<string, TokenTotals>(_savedModelTotals);
-        foreach (var family in ModelFamilies)
-        {
-            if (SummaryForModel(family).AsOf is not null && TotalsForModel(family) is { } live)
+            if (pruneCursor && provider == DisplayProvider.Cursor) continue;
+            if (Summary(provider).AsOf is not null && Totals(provider) is { } live)
             {
-                modelTotals[family.ToString()] = live;
+                var key = provider.ToString();
+                if (!totals.TryGetValue(key, out var prev) || prev != live)
+                {
+                    totals[key] = live;
+                    hostChanged = true;
+                }
             }
         }
-        _savedModelTotals = modelTotals;
-        Preferences.Set(ModelTotalsKey, modelTotals);
+        if (hostChanged)
+        {
+            _savedTotals = totals;
+            Preferences.Set(TotalsKey, totals);
+        }
+
+        if (committableFamilies is null || committableFamilies.Count == 0) return;
+        var modelTotals = new Dictionary<string, TokenTotals>(_savedModelTotals);
+        var modelChanged = false;
+        if (legacyGrokFallback is not null && !modelTotals.ContainsKey(nameof(DisplayProvider.Grok)))
+        {
+            modelTotals[nameof(DisplayProvider.Grok)] = legacyGrokFallback;
+            modelChanged = true;
+        }
+        foreach (var family in ModelFamilies)
+        {
+            if (!committableFamilies.Contains(family)) continue;
+            if (SummaryForModel(family).AsOf is not null && TotalsForModel(family) is { } live)
+            {
+                var key = family.ToString();
+                if (!modelTotals.TryGetValue(key, out var prev) || prev != live)
+                {
+                    modelTotals[key] = live;
+                    modelChanged = true;
+                }
+            }
+        }
+        if (modelChanged)
+        {
+            _savedModelTotals = modelTotals;
+            Preferences.Set(ModelTotalsKey, modelTotals);
+        }
     }
 
     /// One provider's rollup, keyed by DisplayProvider. Empty until its first
@@ -153,6 +192,7 @@ public sealed class CostStore : INotifyPropertyChanged
     public ProviderCostSummary Claude => Summary(DisplayProvider.Claude);
     public ProviderCostSummary Codex => Summary(DisplayProvider.Codex);
     public DateTimeOffset? LastUpdated { get => _lastUpdated; private set { _lastUpdated = value; Raise(nameof(LastUpdated)); } }
+    public DateTimeOffset? LastModelUpdated { get => _lastModelUpdated; private set { _lastModelUpdated = value; Raise(nameof(LastModelUpdated)); } }
 
     private void SetSummary(DisplayProvider provider, ProviderCostSummary summary)
     {
@@ -164,11 +204,14 @@ public sealed class CostStore : INotifyPropertyChanged
         else if (provider == DisplayProvider.Codex) Raise(nameof(Codex));
     }
 
-    private void SetModelSummaries(IReadOnlyDictionary<DisplayProvider, ProviderCostSummary> modelSummaries)
+    private void SetModelSummaries(
+        IReadOnlyDictionary<DisplayProvider, ProviderCostSummary> modelSummaries,
+        IReadOnlySet<DisplayProvider>? families = null)
     {
         var next = new Dictionary<DisplayProvider, ProviderCostSummary>(_modelSummaries);
         foreach (var family in ModelFamilies)
         {
+            if (families is not null && !families.Contains(family)) continue;
             if (modelSummaries.TryGetValue(family, out var summary)) next[family] = summary;
         }
         _modelSummaries = next;
@@ -269,7 +312,9 @@ public sealed class CostStore : INotifyPropertyChanged
             if (summaries.TryGetValue(family, out var summary)) modelNext[family] = summary;
         }
         _modelSummaries = modelNext;
-        LastUpdated = DateTimeOffset.Now;
+        var stamp = DateTimeOffset.Now;
+        LastUpdated = stamp;
+        LastModelUpdated = stamp;
     }
 
     /// 拍片用：用同一批原始事件走同源双投影提交宿主与模型家族汇总，不扫描日志、不存盘。
@@ -286,6 +331,7 @@ public sealed class CostStore : INotifyPropertyChanged
         foreach (var (provider, summary) in hosts) SetSummary(provider, summary);
         SetModelSummaries(models);
         LastUpdated = now;
+        LastModelUpdated = now;
     }
 
     public void StartAutoRefresh()
@@ -307,21 +353,36 @@ public sealed class CostStore : INotifyPropertyChanged
         };
     }
 
-    /// Distinguishes a benign "Cursor has never been installed on this machine"
-    /// (FileNotFoundException with no db on disk and no prior Cursor history)
-    /// from a genuine read failure (SqliteException/IOException, or a previously
-    /// observed Cursor ledger temporarily unavailable).
+    internal static bool HasNonZeroTotals(TokenTotals? totals) =>
+        totals is not null && (totals.Today > 0 || totals.TodayBillable > 0 || totals.Month > 0 || totals.MonthBillable > 0);
+
+    /// Distinguishes a benign "Cursor is not installed / was uninstalled / only ever had zero totals"
+    /// (FileNotFoundException with no db on disk, and either no storage directory or no prior non-zero
+    /// Cursor ledger) from a genuine read failure (SqliteException/IOException, db present on disk, or
+    /// storage directory still present with previously recorded non-zero Cursor usage).
     internal static bool IsCursorScanClean(
         bool cursorSucceeded,
         Exception? cursorException,
         bool cursorDbExists,
-        bool everHadCursor,
-        bool hasSavedCursorTotals) =>
-        cursorSucceeded
-        || (cursorException?.GetBaseException() is FileNotFoundException
-            && !cursorDbExists
-            && !everHadCursor
-            && !hasSavedCursorTotals);
+        bool cursorStorageDirExists,
+        bool everHadNonZeroCursor,
+        bool hasSavedNonZeroCursorTotals)
+    {
+        if (cursorSucceeded) return true;
+        if (cursorException?.GetBaseException() is not FileNotFoundException || cursorDbExists) return false;
+        if (!cursorStorageDirExists) return true;
+        return !everHadNonZeroCursor && !hasSavedNonZeroCursorTotals;
+    }
+
+    /// Determines which model-family buckets can be safely committed and persisted in this scan.
+    /// Cursor events route exclusively to DisplayProvider.Grok, so a Cursor-only failure skips only
+    /// Grok while allowing the other five model families to refresh normally.
+    internal static IReadOnlySet<DisplayProvider> ResolveCommittableModelFamilies(bool nonCursorClean, bool cursorClean)
+    {
+        if (!nonCursorClean) return new HashSet<DisplayProvider>();
+        if (cursorClean) return new HashSet<DisplayProvider>(ModelFamilies);
+        return new HashSet<DisplayProvider>(ModelFamilies.Where(f => f != DisplayProvider.Grok));
+    }
 
     public void Refresh() => _ = RefreshAsync();
 
@@ -356,26 +417,28 @@ public sealed class CostStore : INotifyPropertyChanged
             _ = codexTask.Exception;
             _ = antigravityTask.Exception;
             _ = grokTask.Exception;
+            var cursorException = cursorTask.Exception;
             _ = kimiTask.Exception;
             _ = deepSeekTask.Exception;
             var cursorDbExists = File.Exists(IslandPaths.CursorStateDb);
+            var cursorStorageDirExists = Path.GetDirectoryName(IslandPaths.CursorStateDb) is { } dir && Directory.Exists(dir);
+            var hasSavedNonZeroCursor = _savedTotals.TryGetValue(nameof(DisplayProvider.Cursor), out var savedCursor)
+                && HasNonZeroTotals(savedCursor);
             var cursorClean = IsCursorScanClean(
                 cursorTask.IsCompletedSuccessfully,
-                cursorTask.Exception,
+                cursorException,
                 cursorDbExists,
+                cursorStorageDirExists,
                 _everHadCursor,
-                _savedTotals.ContainsKey(nameof(DisplayProvider.Cursor)));
-            if (cursorTask.IsCompletedSuccessfully && (cursorDbExists || cursorTask.Result.Count > 0))
-            {
-                _everHadCursor = true;
-            }
-            var modelProjectionClean = claudeTask.IsCompletedSuccessfully
+                hasSavedNonZeroCursor);
+            var pruneCursor = !cursorTask.IsCompletedSuccessfully && cursorClean && !cursorDbExists;
+            var nonCursorClean = claudeTask.IsCompletedSuccessfully
                 && codexTask.IsCompletedSuccessfully
                 && antigravityTask.IsCompletedSuccessfully
                 && grokTask.IsCompletedSuccessfully
                 && kimiTask.IsCompletedSuccessfully
-                && deepSeekTask.IsCompletedSuccessfully
-                && cursorClean;
+                && deepSeekTask.IsCompletedSuccessfully;
+            var committableFamilies = ResolveCommittableModelFamilies(nonCursorClean, cursorClean);
 
             Dictionary<DisplayProvider, ProviderCostSummary>? hosts = null;
             Dictionary<DisplayProvider, ProviderCostSummary>? models = null;
@@ -417,14 +480,31 @@ public sealed class CostStore : INotifyPropertyChanged
                         if (codexTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Codex, hosts[DisplayProvider.Codex]);
                         if (antigravityTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Antigravity, hosts[DisplayProvider.Antigravity]);
                         if (grokTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Grok, hosts[DisplayProvider.Grok]);
-                        if (cursorTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Cursor, hosts[DisplayProvider.Cursor]);
+                        if (cursorTask.IsCompletedSuccessfully)
+                        {
+                            SetSummary(DisplayProvider.Cursor, hosts[DisplayProvider.Cursor]);
+                            if (cursorTask.Result.Count > 0) _everHadCursor = true;
+                        }
+                        else if (pruneCursor)
+                        {
+                            SetSummary(DisplayProvider.Cursor, ProviderCostSummary.Empty);
+                            _everHadCursor = false;
+                        }
                         if (kimiTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Kimi, hosts[DisplayProvider.Kimi]);
                         if (deepSeekTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.DeepSeek, hosts[DisplayProvider.DeepSeek]);
-                        // Commit and persist model-family summaries when all 6 non-Cursor readers succeed
-                        // AND Cursor is either successful or cleanly absent (never installed on this machine).
-                        if (modelProjectionClean && models is not null) SetModelSummaries(models);
-                        SaveTotals(includeModels: modelProjectionClean && models is not null);
-                        LastUpdated = DateTimeOffset.Now;
+                        var anyHostCommitted = claudeTask.IsCompletedSuccessfully
+                            || codexTask.IsCompletedSuccessfully
+                            || antigravityTask.IsCompletedSuccessfully
+                            || grokTask.IsCompletedSuccessfully
+                            || cursorTask.IsCompletedSuccessfully
+                            || kimiTask.IsCompletedSuccessfully
+                            || deepSeekTask.IsCompletedSuccessfully;
+                        var modelCommitted = committableFamilies.Count > 0 && models is not null;
+                        if (modelCommitted) SetModelSummaries(models!, committableFamilies);
+                        SaveTotals(modelCommitted ? committableFamilies : null, pruneCursor: pruneCursor);
+                        var committedAt = DateTimeOffset.Now;
+                        if (modelCommitted) LastModelUpdated = committedAt;
+                        if (anyHostCommitted || modelCommitted) LastUpdated = committedAt;
                     }
                 }
                 finally

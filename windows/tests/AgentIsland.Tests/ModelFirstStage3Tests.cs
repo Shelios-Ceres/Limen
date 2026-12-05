@@ -2,6 +2,7 @@ using AgentIsland.Core;
 using AgentIsland.Cost;
 using AgentIsland.Localization;
 using AgentIsland.Model;
+using Microsoft.Data.Sqlite;
 using static AgentIsland.Tests.Check;
 
 namespace AgentIsland.Tests;
@@ -21,7 +22,12 @@ public static class ModelFirstStage3Tests
         {
             ("CostStore dual projection conserves Today/Month tokens & dollars across 7 hosts and 6 model families", TestCostStoreDualProjectionConservation),
             ("CostStore.ResolveRoutingModel scopes kimiRoutes strictly to TriggerTool.Kimi", TestKimiRoutesScopedToKimiOnly),
-            ("CostStore.Refresh commits & persists modelTotals.v1 without Cursor, and blocks overwrite on Cursor read failure or lost history", TestCostStoreRefreshWithoutCursorAndFailureGuard),
+            ("CostStore.Refresh commits & persists modelTotals.v1 without Cursor, and isolates Grok on Cursor failure", TestCostStoreRefreshWithoutCursorAndFailureGuard),
+            ("CostStore.Refresh self-heals stale zero Cursor key from cardTotals.v1 and unfreezes modelTotals.v1", TestLiveReproStaleZeroCursorSelfHeal),
+            ("CostStore.Refresh self-heals uninstalled Cursor even with prior non-zero history", TestCursorUninstalledWithPriorNonZeroHistorySelfHeals),
+            ("CostStore.Refresh real Cursor failure isolates Grok without freezing the other 5 model families", TestCursorRealFailureIsolatesGrokWithoutFreezingOtherFamilies),
+            ("CostStore single-instance multi-round: real Cursor -> corrupt db preserves in-memory Grok -> uninstall self-heals all 6", TestSingleInstanceMultiRoundCursorLifecycle),
+            ("CostStore first-run upgrade with corrupt Cursor preserves legacy Grok+Cursor fallback while fresh install stays null", TestFirstRunUpgradePartialCommitPreservesLegacyGrokFallback),
             ("All-agents TotalModelTotals never double-counts Cursor alongside Grok", TestTotalModelTotalsNoCursorDoubleCount),
             ("Cold-start fallback (modelTotals.v1 vs legacy cardTotals.v1) and mixed cross-day AsOf filtering", TestColdStartFallbackAndMixedCrossDayAsOf),
             ("SanitizeCardForRouting preserves cross-host model Tokens when native host is uninstalled", TestSanitizePreservesCrossHostModelTokens),
@@ -259,20 +265,33 @@ public static class ModelFirstStage3Tests
 
     private static void TestCostStoreRefreshWithoutCursorAndFailureGuard()
     {
-        // 1. Pure truth-table check for IsCursorScanClean
+        // 1. Pure truth-table check for IsCursorScanClean and ResolveCommittableModelFamilies
         var fnf = new AggregateException(new FileNotFoundException("missing"));
         var ioErr = new AggregateException(new IOException("locked"));
-        Expect(CostStore.IsCursorScanClean(true, null, true, true, true), "succeeded cursor scan is always clean");
-        Expect(CostStore.IsCursorScanClean(false, fnf, cursorDbExists: false, everHadCursor: false, hasSavedCursorTotals: false),
-            "never-installed Cursor (FileNotFoundException, no db, no prior history) is clean");
-        Expect(!CostStore.IsCursorScanClean(false, fnf, cursorDbExists: true, everHadCursor: false, hasSavedCursorTotals: false),
+        Expect(CostStore.IsCursorScanClean(true, null, true, true, true, true), "succeeded cursor scan is always clean");
+        Expect(CostStore.IsCursorScanClean(false, fnf, cursorDbExists: false, cursorStorageDirExists: false, everHadNonZeroCursor: false, hasSavedNonZeroCursorTotals: false),
+            "never-installed Cursor (FileNotFoundException, no db, no storage dir) is clean");
+        Expect(CostStore.IsCursorScanClean(false, fnf, cursorDbExists: false, cursorStorageDirExists: false, everHadNonZeroCursor: true, hasSavedNonZeroCursorTotals: true),
+            "uninstalled Cursor (no storage dir, no db) is clean even with prior non-zero history");
+        Expect(CostStore.IsCursorScanClean(false, fnf, cursorDbExists: false, cursorStorageDirExists: true, everHadNonZeroCursor: false, hasSavedNonZeroCursorTotals: false),
+            "Cursor storage dir present with zero-only history and no db is clean");
+        Expect(!CostStore.IsCursorScanClean(false, fnf, cursorDbExists: true, cursorStorageDirExists: true, everHadNonZeroCursor: false, hasSavedNonZeroCursorTotals: false),
             "FileNotFoundException when db exists is NOT clean");
-        Expect(!CostStore.IsCursorScanClean(false, fnf, cursorDbExists: false, everHadCursor: true, hasSavedCursorTotals: false),
-            "FileNotFoundException when _everHadCursor is true is NOT clean");
-        Expect(!CostStore.IsCursorScanClean(false, fnf, cursorDbExists: false, everHadCursor: false, hasSavedCursorTotals: true),
-            "FileNotFoundException when saved Cursor totals exist is NOT clean");
-        Expect(!CostStore.IsCursorScanClean(false, ioErr, cursorDbExists: false, everHadCursor: false, hasSavedCursorTotals: false),
+        Expect(!CostStore.IsCursorScanClean(false, fnf, cursorDbExists: false, cursorStorageDirExists: true, everHadNonZeroCursor: true, hasSavedNonZeroCursorTotals: false),
+            "FileNotFoundException when storage dir exists and everHadNonZeroCursor is true is NOT clean");
+        Expect(!CostStore.IsCursorScanClean(false, fnf, cursorDbExists: false, cursorStorageDirExists: true, everHadNonZeroCursor: false, hasSavedNonZeroCursorTotals: true),
+            "FileNotFoundException when storage dir exists and saved non-zero Cursor totals exist is NOT clean");
+        Expect(!CostStore.IsCursorScanClean(false, ioErr, cursorDbExists: false, cursorStorageDirExists: false, everHadNonZeroCursor: false, hasSavedNonZeroCursorTotals: false),
             "non-FileNotFoundException (e.g. IOException/SqliteException) is NOT clean");
+
+        var allSix = CostStore.ResolveCommittableModelFamilies(nonCursorClean: true, cursorClean: true);
+        Expect(allSix.Count == 6 && allSix.Contains(DisplayProvider.Grok), "clean scan commits all 6 model families");
+        var nonGrokFive = CostStore.ResolveCommittableModelFamilies(nonCursorClean: true, cursorClean: false);
+        Expect(nonGrokFive.Count == 5 && !nonGrokFive.Contains(DisplayProvider.Grok)
+            && nonGrokFive.Contains(DisplayProvider.Claude) && nonGrokFive.Contains(DisplayProvider.Antigravity),
+            "Cursor-only failure commits the other 5 model families and skips only Grok");
+        Expect(CostStore.ResolveCommittableModelFamilies(nonCursorClean: false, cursorClean: true).Count == 0,
+            "non-Cursor reader failure skips model-family commit conservatively");
 
         // 2. End-to-end CostStore.RefreshAsync() in an isolated temp root with NO Cursor installed
         var tempDir = Path.Combine(Path.GetTempPath(), "limen-stage3-cost-refresh-" + Guid.NewGuid().ToString("N"));
@@ -314,6 +333,7 @@ public static class ModelFirstStage3Tests
             var storeNoCursor = new CostStore();
             storeNoCursor.RefreshAsync().GetAwaiter().GetResult();
 
+            Expect(storeNoCursor.LastModelUpdated is not null, "Refresh without Cursor advances LastModelUpdated");
             Expect(storeNoCursor.SummaryForModel(DisplayProvider.Antigravity).TodayTokens == 11_000,
                 $"Refresh without Cursor commits Antigravity(Gemini) model summary (got {storeNoCursor.SummaryForModel(DisplayProvider.Antigravity).TodayTokens})");
             Expect(storeNoCursor.SummaryForModel(DisplayProvider.Claude).TodayTokens == 17_000,
@@ -327,7 +347,7 @@ public static class ModelFirstStage3Tests
                 && persisted[nameof(DisplayProvider.Claude)].Today == 17_000,
                 "Refresh without Cursor persists CostStore.modelTotals.v1 to settings.json");
 
-            // 3a. Corrupt Cursor state.vscdb present -> SqliteException MUST block overwriting persisted modelTotals.v1
+            // 3a. Corrupt Cursor state.vscdb present -> SqliteException preserves Grok sentinel while refreshing other 5 families
             var sentinel = new Dictionary<string, TokenTotals>
             {
                 [nameof(DisplayProvider.Grok)] = new(localNow, 77_777, 11_111, 88_888, 22_222),
@@ -344,13 +364,17 @@ public static class ModelFirstStage3Tests
 
             Preferences.Forget();
             var afterCorrupt = Preferences.Get<Dictionary<string, TokenTotals>>(CostStore.ModelTotalsKey);
-            Expect(afterCorrupt is not null && afterCorrupt.Count == 1
+            Expect(afterCorrupt is not null
                 && afterCorrupt.TryGetValue(nameof(DisplayProvider.Grok), out var grokSentinel)
-                && grokSentinel.Today == 77_777,
-                "corrupt Cursor db read failure preserves existing CostStore.modelTotals.v1 without overwriting");
+                && grokSentinel.Today == 77_777
+                && afterCorrupt.TryGetValue(nameof(DisplayProvider.Claude), out var claudeAfterCorrupt)
+                && claudeAfterCorrupt.Today == 17_000,
+                "corrupt Cursor db preserves Grok sentinel without freezing the other 5 model families");
 
-            // 3b. Missing Cursor db when Cursor previously had saved history -> MUST also block overwriting modelTotals.v1
+            // 3b. Missing Cursor db when storage dir still exists and Cursor had prior non-zero history ->
+            //     still preserves Grok sentinel while refreshing the other 5 families
             File.Delete(cursorDb);
+            Preferences.Set(CostStore.ModelTotalsKey, sentinel);
             Preferences.Set("CostStore.cardTotals.v1", new Dictionary<string, TokenTotals>
             {
                 [nameof(DisplayProvider.Cursor)] = new(localNow, 5_000, 5_000, 10_000, 10_000),
@@ -362,37 +386,19 @@ public static class ModelFirstStage3Tests
 
             Preferences.Forget();
             var afterLostHistory = Preferences.Get<Dictionary<string, TokenTotals>>(CostStore.ModelTotalsKey);
-            Expect(afterLostHistory is not null && afterLostHistory.Count == 1
+            Expect(afterLostHistory is not null
                 && afterLostHistory.TryGetValue(nameof(DisplayProvider.Grok), out var grokSentinel2)
-                && grokSentinel2.Today == 77_777,
-                "missing Cursor db with prior Cursor history blocks overwriting CostStore.modelTotals.v1");
+                && grokSentinel2.Today == 77_777
+                && afterLostHistory.TryGetValue(nameof(DisplayProvider.Antigravity), out var agyAfterLost)
+                && agyAfterLost.Today == 11_000,
+                "missing Cursor db inside existing storage dir with prior non-zero history protects Grok without freezing other families");
 
             // 4. Regression: missing Cursor state.vscdb must NOT trigger TaskScheduler.UnobservedTaskException on GC
-            var unobserved = new List<Exception>();
-            EventHandler<UnobservedTaskExceptionEventArgs> onUnobserved = (_, args) =>
+            AssertZeroUnobservedExceptions(() =>
             {
-                lock (unobserved) unobserved.Add(args.Exception);
-                args.SetObserved();
-            };
-            TaskScheduler.UnobservedTaskException += onUnobserved;
-            try
-            {
-                static void RunOnceWithoutHoldingTask()
-                {
-                    var s = new CostStore();
-                    s.RefreshAsync().GetAwaiter().GetResult();
-                }
-                RunOnceWithoutHoldingTask();
-                GC.Collect();
-                GC.WaitForPendingFinalizers();
-                GC.Collect();
-            }
-            finally
-            {
-                TaskScheduler.UnobservedTaskException -= onUnobserved;
-            }
-            Expect(unobserved.Count == 0,
-                $"CostStore.Refresh without Cursor raises zero UnobservedTaskException (got {unobserved.Count})");
+                var s = new CostStore();
+                s.RefreshAsync().GetAwaiter().GetResult();
+            });
         }
         finally
         {
@@ -402,6 +408,441 @@ public static class ModelFirstStage3Tests
             Preferences.Forget();
             try { Directory.Delete(tempDir, recursive: true); } catch { }
         }
+    }
+
+    private static void TestLiveReproStaleZeroCursorSelfHeal()
+    {
+        RunInIsolatedCostRoot("limen-stage3-stale-zero-cursor-", (localNow, safeToday) =>
+        {
+            var yesterday = localNow.AddDays(-1);
+            var tsIso = safeToday.ToUniversalTime().ToString("O");
+            var tsMs = safeToday.ToUnixTimeMilliseconds();
+
+            // Pre-seed production repro state: stale all-zero "Cursor" in cardTotals.v1 + frozen yesterday modelTotals.v1
+            Preferences.Set("CostStore.cardTotals.v1", new Dictionary<string, TokenTotals>
+            {
+                [nameof(DisplayProvider.Cursor)] = new(yesterday, 0, 0, 0, 0),
+            });
+            Preferences.Set(CostStore.ModelTotalsKey, new Dictionary<string, TokenTotals>
+            {
+                [nameof(DisplayProvider.Antigravity)] = new(yesterday, 1_234, 567, 99_000_000, 12_000_000),
+                [nameof(DisplayProvider.Claude)] = new(yesterday, 2_345, 678, 50_000, 10_000),
+            });
+            Preferences.Forget();
+
+            // Write live today logs; Cursor directory and state.vscdb do not exist on disk
+            WriteSampleTodayLogs(tsIso, tsMs);
+            Expect(!File.Exists(IslandPaths.CursorStateDb), "Cursor db is absent on disk");
+            Expect(!Directory.Exists(Path.GetDirectoryName(IslandPaths.CursorStateDb)!), "Cursor globalStorage dir is absent on disk");
+
+            CostStore? store = null;
+            AssertZeroUnobservedExceptions(() =>
+            {
+                store = new CostStore();
+                store.RefreshAsync().GetAwaiter().GetResult();
+            });
+
+            Expect(store!.LastModelUpdated is not null, "self-heal refresh sets LastModelUpdated");
+            foreach (var family in CostStore.ModelFamilies)
+            {
+                Expect(store.SummaryForModel(family).AsOf is { } asOf && asOf.Date == localNow.Date,
+                    $"all 6 model summaries refresh to today ({family})");
+            }
+            Expect(store.SummaryForModel(DisplayProvider.Antigravity).TodayTokens == 11_000,
+                $"Antigravity today tokens refresh from live log (got {store.SummaryForModel(DisplayProvider.Antigravity).TodayTokens})");
+            Expect(store.SummaryForModel(DisplayProvider.Claude).TodayTokens == 17_000,
+                $"Claude today tokens refresh from live log (got {store.SummaryForModel(DisplayProvider.Claude).TodayTokens})");
+            Expect(store.SummaryForModel(DisplayProvider.DeepSeek).TodayTokens == 5_500,
+                $"DeepSeek today tokens refresh from live log (got {store.SummaryForModel(DisplayProvider.DeepSeek).TodayTokens})");
+
+            Preferences.Forget();
+            var persistedModels = Preferences.Get<Dictionary<string, TokenTotals>>(CostStore.ModelTotalsKey);
+            Expect(persistedModels is not null && persistedModels.Count == 6,
+                $"modelTotals.v1 persists all 6 model buckets (got {persistedModels?.Count})");
+            Expect(persistedModels![nameof(DisplayProvider.Antigravity)].Today == 11_000
+                && persistedModels[nameof(DisplayProvider.Antigravity)].AsOf.Date == localNow.Date,
+                "frozen yesterday modelTotals.v1 is overwritten with live today totals");
+
+            var persistedCards = Preferences.Get<Dictionary<string, TokenTotals>>("CostStore.cardTotals.v1");
+            Expect(persistedCards is not null && !persistedCards.ContainsKey(nameof(DisplayProvider.Cursor)),
+                "stale zero Cursor key is automatically pruned from CostStore.cardTotals.v1");
+        });
+    }
+
+    private static void TestCursorUninstalledWithPriorNonZeroHistorySelfHeals()
+    {
+        RunInIsolatedCostRoot("limen-stage3-uninstalled-cursor-", (localNow, safeToday) =>
+        {
+            var yesterday = localNow.AddDays(-1);
+            var tsIso = safeToday.ToUniversalTime().ToString("O");
+            var tsMs = safeToday.ToUnixTimeMilliseconds();
+
+            // Prior non-zero Cursor history in cardTotals.v1 + stale modelTotals.v1
+            Preferences.Set("CostStore.cardTotals.v1", new Dictionary<string, TokenTotals>
+            {
+                [nameof(DisplayProvider.Cursor)] = new(yesterday, 5_000, 5_000, 50_000, 50_000),
+            });
+            Preferences.Set(CostStore.ModelTotalsKey, new Dictionary<string, TokenTotals>
+            {
+                [nameof(DisplayProvider.Grok)] = new(yesterday, 9_999, 1_111, 50_000, 50_000),
+            });
+            Preferences.Forget();
+
+            WriteSampleTodayLogs(tsIso, tsMs);
+            Expect(!Directory.Exists(Path.GetDirectoryName(IslandPaths.CursorStateDb)!),
+                "Cursor globalStorage directory is completely removed (uninstalled)");
+
+            CostStore? store = null;
+            AssertZeroUnobservedExceptions(() =>
+            {
+                store = new CostStore();
+                store.RefreshAsync().GetAwaiter().GetResult();
+            });
+
+            Expect(store!.LastModelUpdated is not null, "uninstalled Cursor refresh updates LastModelUpdated");
+            foreach (var family in CostStore.ModelFamilies)
+            {
+                Expect(store.SummaryForModel(family).AsOf is { } asOf && asOf.Date == localNow.Date,
+                    $"uninstalled Cursor does not lock model summaries ({family})");
+            }
+            Expect(store.SummaryForModel(DisplayProvider.Grok).TodayTokens == 0,
+                "Grok bucket refreshes cleanly instead of freezing forever when Cursor is uninstalled");
+
+            Preferences.Forget();
+            var persistedModels = Preferences.Get<Dictionary<string, TokenTotals>>(CostStore.ModelTotalsKey);
+            Expect(persistedModels is not null && persistedModels.Count == 6
+                && persistedModels[nameof(DisplayProvider.Grok)].AsOf.Date == localNow.Date
+                && persistedModels[nameof(DisplayProvider.Claude)].Today == 17_000,
+                "all 6 model buckets persist fresh today values after Cursor uninstall");
+
+            var persistedCards = Preferences.Get<Dictionary<string, TokenTotals>>("CostStore.cardTotals.v1");
+            Expect(persistedCards is not null && !persistedCards.ContainsKey(nameof(DisplayProvider.Cursor)),
+                "stale Cursor key is pruned from cardTotals.v1 after uninstall");
+        });
+    }
+
+    private static void TestCursorRealFailureIsolatesGrokWithoutFreezingOtherFamilies()
+    {
+        RunInIsolatedCostRoot("limen-stage3-cursor-isolation-", (localNow, safeToday) =>
+        {
+            var yesterday = localNow.AddDays(-1);
+            var tsIso = safeToday.ToUniversalTime().ToString("O");
+            var tsMs = safeToday.ToUnixTimeMilliseconds();
+
+            WriteSampleTodayLogs(tsIso, tsMs);
+            // Also write a Kimi native k3.1-pro record so Kimi bucket has non-zero today tokens
+            var kimiNativeLog = Path.Combine(IslandPaths.KimiSessionsRoot, "proj", "session_2", "agents", "main", "wire.jsonl");
+            Directory.CreateDirectory(Path.GetDirectoryName(kimiNativeLog)!);
+            File.WriteAllText(kimiNativeLog,
+                $$$"""{"type":"usage.record","time":{{{tsMs}}},"model":"kimi-code/k3.1-pro","agentId":"a2","usageScope":"s2","usage":{"inputOther":2000,"output":1000,"inputCacheRead":500,"inputCacheCreation":0}}""" + "\n");
+
+            var grokSentinel = new TokenTotals(yesterday, 77_777, 11_111, 88_888, 22_222);
+            Preferences.Set(CostStore.ModelTotalsKey, new Dictionary<string, TokenTotals>
+            {
+                [nameof(DisplayProvider.Grok)] = grokSentinel,
+                [nameof(DisplayProvider.Antigravity)] = new(yesterday, 1, 1, 1, 1),
+                [nameof(DisplayProvider.Claude)] = new(yesterday, 1, 1, 1, 1),
+                [nameof(DisplayProvider.Codex)] = new(yesterday, 1, 1, 1, 1),
+                [nameof(DisplayProvider.Kimi)] = new(yesterday, 1, 1, 1, 1),
+                [nameof(DisplayProvider.DeepSeek)] = new(yesterday, 1, 1, 1, 1),
+            });
+            Preferences.Forget();
+
+            // Case A: Corrupt state.vscdb inside existing Cursor globalStorage directory -> SqliteException
+            var cursorDb = IslandPaths.CursorStateDb;
+            Directory.CreateDirectory(Path.GetDirectoryName(cursorDb)!);
+            File.WriteAllText(cursorDb, "NOT A VALID SQLITE DATABASE");
+
+            CostStore? storeCorrupt = null;
+            AssertZeroUnobservedExceptions(() =>
+            {
+                storeCorrupt = new CostStore();
+                storeCorrupt.RefreshAsync().GetAwaiter().GetResult();
+            });
+
+            Expect(storeCorrupt!.LastModelUpdated is not null, "real Cursor failure still advances LastModelUpdated for the 5 unaffected families");
+            Expect(storeCorrupt.SummaryForModel(DisplayProvider.Antigravity).TodayTokens == 11_000, "Antigravity refreshes despite Cursor failure");
+            Expect(storeCorrupt.SummaryForModel(DisplayProvider.Claude).TodayTokens == 17_000, "Claude refreshes despite Cursor failure");
+            Expect(storeCorrupt.SummaryForModel(DisplayProvider.Codex).AsOf is { } codexAsOf && codexAsOf.Date == localNow.Date, "Codex refreshes despite Cursor failure");
+            Expect(storeCorrupt.SummaryForModel(DisplayProvider.Kimi).TodayTokens == 3_500, "Kimi refreshes despite Cursor failure");
+            Expect(storeCorrupt.SummaryForModel(DisplayProvider.DeepSeek).TodayTokens == 5_500, "DeepSeek refreshes despite Cursor failure");
+            Expect(storeCorrupt.SummaryForModel(DisplayProvider.Grok).AsOf is null, "Grok live summary is skipped on Cursor failure");
+            Expect(storeCorrupt.TotalsForModel(DisplayProvider.Grok) == grokSentinel, "Grok keeps previous good cached totals on Cursor failure");
+
+            Preferences.Forget();
+            var persistedA = Preferences.Get<Dictionary<string, TokenTotals>>(CostStore.ModelTotalsKey);
+            Expect(persistedA is not null && persistedA.Count == 6, "all 6 buckets exist in persisted modelTotals.v1");
+            Expect(persistedA![nameof(DisplayProvider.Antigravity)].Today == 11_000, "Antigravity persisted live value");
+            Expect(persistedA[nameof(DisplayProvider.Claude)].Today == 17_000, "Claude persisted live value");
+            Expect(persistedA[nameof(DisplayProvider.Codex)].AsOf.Date == localNow.Date, "Codex persisted live value");
+            Expect(persistedA[nameof(DisplayProvider.Kimi)].Today == 3_500, "Kimi persisted live value");
+            Expect(persistedA[nameof(DisplayProvider.DeepSeek)].Today == 5_500, "DeepSeek persisted live value");
+            Expect(persistedA[nameof(DisplayProvider.Grok)] == grokSentinel, "Grok persisted sentinel is preserved untouched");
+
+            // Case B: Storage directory still exists + prior non-zero Cursor totals + db file missing
+            File.Delete(cursorDb);
+            Preferences.Set("CostStore.cardTotals.v1", new Dictionary<string, TokenTotals>
+            {
+                [nameof(DisplayProvider.Cursor)] = new(yesterday, 5_000, 5_000, 10_000, 10_000),
+            });
+            Preferences.Forget();
+
+            CostStore? storeDirWithMissingDb = null;
+            AssertZeroUnobservedExceptions(() =>
+            {
+                storeDirWithMissingDb = new CostStore();
+                storeDirWithMissingDb.RefreshAsync().GetAwaiter().GetResult();
+            });
+
+            Expect(storeDirWithMissingDb!.LastModelUpdated is not null, "dir-present missing-db still updates LastModelUpdated for 5 unaffected families");
+            Expect(storeDirWithMissingDb.SummaryForModel(DisplayProvider.Grok).AsOf is null, "Grok is conservatively skipped when storage dir exists with prior non-zero Cursor history");
+            Expect(storeDirWithMissingDb.TotalsForModel(DisplayProvider.Grok) == grokSentinel, "Grok retains sentinel totals when storage dir exists with prior non-zero Cursor history");
+            Expect(storeDirWithMissingDb.SummaryForModel(DisplayProvider.Claude).TodayTokens == 17_000, "Claude still refreshes when Cursor db temporarily disappears");
+
+            Preferences.Forget();
+            var persistedCardsB = Preferences.Get<Dictionary<string, TokenTotals>>("CostStore.cardTotals.v1");
+            Expect(persistedCardsB is not null && persistedCardsB.ContainsKey(nameof(DisplayProvider.Cursor)),
+                "non-zero Cursor history is NOT pruned while Cursor storage directory still exists");
+        });
+    }
+
+    private static void TestSingleInstanceMultiRoundCursorLifecycle()
+    {
+        RunInIsolatedCostRoot("limen-stage3-multiround-cursor-", (localNow, safeToday) =>
+        {
+            var tsIso = safeToday.ToUniversalTime().ToString("O");
+            var tsMs = safeToday.ToUnixTimeMilliseconds();
+            WriteSampleTodayLogs(tsIso, tsMs);
+
+            // Round 1: real non-zero Cursor SQLite ledger alongside AGY + Kimi logs
+            var cursorDb = IslandPaths.CursorStateDb;
+            var cursorStorageDir = Path.GetDirectoryName(cursorDb)!;
+            Directory.CreateDirectory(cursorStorageDir);
+            using (var conn = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = cursorDb,
+                Mode = SqliteOpenMode.ReadWriteCreate,
+                Pooling = false,
+            }.ToString()))
+            {
+                conn.Open();
+                using var cmd = conn.CreateCommand();
+                cmd.CommandText = "CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value TEXT); "
+                    + "INSERT INTO cursorDiskKV (key, value) VALUES ('bubbleId:1', $val);";
+                cmd.Parameters.AddWithValue("$val",
+                    $$$"""{"createdAt":{{{tsMs}}},"tokenCount":{"inputTokens":6000,"outputTokens":2000}}""");
+                cmd.ExecuteNonQuery();
+            }
+
+            var store = new CostStore();
+            AssertZeroUnobservedExceptions(() => store.RefreshAsync().GetAwaiter().GetResult());
+
+            Expect(store.Summary(DisplayProvider.Cursor).TodayTokens == 8_000,
+                $"Round 1 reads real Cursor SQLite ledger (got {store.Summary(DisplayProvider.Cursor).TodayTokens})");
+            Expect(store.SummaryForModel(DisplayProvider.Grok).TodayTokens == 8_000,
+                $"Round 1 folds real Cursor tokens into Grok model bucket (got {store.SummaryForModel(DisplayProvider.Grok).TodayTokens})");
+            Expect(store.SummaryForModel(DisplayProvider.Claude).TodayTokens == 17_000, "Round 1 commits Claude");
+            Expect(store.LastModelUpdated is not null, "Round 1 advances LastModelUpdated");
+
+            // Round 2 (same CostStore instance): corrupt Cursor db + add new Claude tokens ->
+            // in-memory SummaryForModel(Grok) and persisted Grok stay at 8_000 while other 5 families update live.
+            File.WriteAllText(cursorDb, "CORRUPTED SQLITE BYTES");
+            var agyLog = Path.Combine(IslandPaths.Home, ".gemini", "antigravity", "brain", "conv-stage3", ".system_generated", "logs", "transcript_full.jsonl");
+            File.AppendAllText(agyLog,
+                $$$"""{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"{{{tsIso}}}","model":"claude-opus-5-5","input_tokens":1000,"cache_read_tokens":0,"output_tokens":500}""" + "\n");
+
+            AssertZeroUnobservedExceptions(() => store.RefreshAsync().GetAwaiter().GetResult());
+
+            Expect(store.SummaryForModel(DisplayProvider.Grok).TodayTokens == 8_000
+                && store.SummaryForModel(DisplayProvider.Grok).AsOf is not null,
+                $"Round 2 preserves in-memory Grok summary (got {store.SummaryForModel(DisplayProvider.Grok).TodayTokens})");
+            Expect(store.SummaryForModel(DisplayProvider.Claude).TodayTokens == 18_500,
+                $"Round 2 updates Claude live despite Cursor corruption (got {store.SummaryForModel(DisplayProvider.Claude).TodayTokens})");
+
+            Preferences.Forget();
+            var persistedR2 = Preferences.Get<Dictionary<string, TokenTotals>>(CostStore.ModelTotalsKey);
+            Expect(persistedR2 is not null
+                && persistedR2[nameof(DisplayProvider.Grok)].Today == 8_000
+                && persistedR2[nameof(DisplayProvider.Claude)].Today == 18_500,
+                "Round 2 persists updated Claude while keeping Grok intact");
+
+            // Round 3 (same CostStore instance): uninstall Cursor by deleting globalStorage directory ->
+            // self-heals all 6 buckets (including Grok), clears in-memory Cursor summary, and prunes cardTotals.v1["Cursor"].
+            Directory.Delete(cursorStorageDir, recursive: true);
+            AssertZeroUnobservedExceptions(() => store.RefreshAsync().GetAwaiter().GetResult());
+
+            Expect(store.Summary(DisplayProvider.Cursor).AsOf is null,
+                "Round 3 clears in-memory Cursor summary after uninstall");
+            Expect(store.SummaryForModel(DisplayProvider.Grok).TodayTokens == 0
+                && store.SummaryForModel(DisplayProvider.Grok).AsOf is { } grokAsOf && grokAsOf.Date == localNow.Date,
+                "Round 3 refreshes Grok cleanly after Cursor uninstall");
+            Expect(store.SummaryForModel(DisplayProvider.Claude).TodayTokens == 18_500,
+                "Round 3 keeps Claude live totals");
+
+            Preferences.Forget();
+            var persistedR3Models = Preferences.Get<Dictionary<string, TokenTotals>>(CostStore.ModelTotalsKey);
+            var persistedR3Cards = Preferences.Get<Dictionary<string, TokenTotals>>("CostStore.cardTotals.v1");
+            Expect(persistedR3Models is not null && persistedR3Models[nameof(DisplayProvider.Grok)].Today == 0,
+                "Round 3 persists refreshed Grok after uninstall");
+            Expect(persistedR3Cards is not null && !persistedR3Cards.ContainsKey(nameof(DisplayProvider.Cursor)),
+                "Round 3 prunes stale Cursor key from CostStore.cardTotals.v1 after same-process uninstall");
+        });
+    }
+
+    private static void TestFirstRunUpgradePartialCommitPreservesLegacyGrokFallback()
+    {
+        // Branch 1: First-run upgrade (legacy cardTotals.v1 only, no modelTotals.v1) + corrupt Cursor db
+        // -> other 5 families refresh live AND Grok preserves Sum(oldGrok, oldCursor) in memory & persisted modelTotals.v1.
+        RunInIsolatedCostRoot("limen-stage3-upgrade-partial-grok-", (localNow, safeToday) =>
+        {
+            var yesterday = localNow.AddDays(-1);
+            var older = localNow.AddDays(-2);
+            var tsIso = safeToday.ToUniversalTime().ToString("O");
+            var tsMs = safeToday.ToUnixTimeMilliseconds();
+            WriteSampleTodayLogs(tsIso, tsMs);
+
+            var oldGrok = new TokenTotals(yesterday, 12_000, 4_000, 30_000, 10_000);
+            var oldCursor = new TokenTotals(older, 20_000, 8_000, 50_000, 15_000);
+            var expectedGrokFallback = TokenTotals.Sum(oldGrok, oldCursor)!;
+
+            Preferences.Set("CostStore.cardTotals.v1", new Dictionary<string, TokenTotals>
+            {
+                [nameof(DisplayProvider.Grok)] = oldGrok,
+                [nameof(DisplayProvider.Cursor)] = oldCursor,
+                [nameof(DisplayProvider.Claude)] = new(yesterday, 1_000, 500, 2_000, 1_000),
+            });
+            Preferences.Remove(CostStore.ModelTotalsKey);
+            Preferences.Forget();
+
+            var cursorDb = IslandPaths.CursorStateDb;
+            Directory.CreateDirectory(Path.GetDirectoryName(cursorDb)!);
+            File.WriteAllText(cursorDb, "CORRUPT CURSOR DB ON FIRST UPGRADE");
+
+            var store = new CostStore();
+            Expect(store.TotalsForModel(DisplayProvider.Grok) == expectedGrokFallback,
+                "pre-scan upgrade cold start folds legacy Grok+Cursor");
+
+            AssertZeroUnobservedExceptions(() => store.RefreshAsync().GetAwaiter().GetResult());
+
+            Expect(store.SummaryForModel(DisplayProvider.Claude).TodayTokens == 17_000,
+                "first-run upgrade with corrupt Cursor still refreshes Claude live");
+            Expect(store.SummaryForModel(DisplayProvider.Antigravity).TodayTokens == 11_000,
+                "first-run upgrade with corrupt Cursor still refreshes Antigravity live");
+            Expect(store.SummaryForModel(DisplayProvider.DeepSeek).TodayTokens == 5_500,
+                "first-run upgrade with corrupt Cursor still refreshes DeepSeek live");
+            Expect(store.TotalsForModel(DisplayProvider.Grok) == expectedGrokFallback,
+                $"first-run upgrade partial commit keeps legacy Sum(Grok, Cursor) instead of dropping to null (got {store.TotalsForModel(DisplayProvider.Grok)})");
+
+            Preferences.Forget();
+            var persisted = Preferences.Get<Dictionary<string, TokenTotals>>(CostStore.ModelTotalsKey);
+            Expect(persisted is not null && persisted.Count == 6
+                && persisted.TryGetValue(nameof(DisplayProvider.Grok), out var persistedGrok)
+                && persistedGrok == expectedGrokFallback
+                && persisted[nameof(DisplayProvider.Claude)].Today == 17_000,
+                "first-run upgrade seeds legacy Sum(Grok, Cursor) into modelTotals.v1 alongside the 5 fresh families");
+
+            // Restarting after partial commit still shows legacy Grok fallback, never null
+            var restarted = new CostStore();
+            Expect(restarted.TotalsForModel(DisplayProvider.Grok) == expectedGrokFallback,
+                "restarted CostStore keeps seeded legacy Grok fallback until Cursor recovers");
+        });
+
+        // Branch 2: Fresh install (no cardTotals.v1, no modelTotals.v1) + corrupt Cursor db
+        // -> other 5 families refresh live AND Grok stays honestly null (not fabricated as 0 from Grok CLI).
+        RunInIsolatedCostRoot("limen-stage3-fresh-corrupt-cursor-", (_, safeToday) =>
+        {
+            var tsIso = safeToday.ToUniversalTime().ToString("O");
+            var tsMs = safeToday.ToUnixTimeMilliseconds();
+            WriteSampleTodayLogs(tsIso, tsMs);
+
+            var cursorDb = IslandPaths.CursorStateDb;
+            Directory.CreateDirectory(Path.GetDirectoryName(cursorDb)!);
+            File.WriteAllText(cursorDb, "CORRUPT CURSOR DB ON FRESH INSTALL");
+
+            var store = new CostStore();
+            AssertZeroUnobservedExceptions(() => store.RefreshAsync().GetAwaiter().GetResult());
+
+            Expect(store.SummaryForModel(DisplayProvider.Claude).TodayTokens == 17_000,
+                "fresh install with corrupt Cursor still refreshes Claude live");
+            Expect(store.TotalsForModel(DisplayProvider.Grok) is null,
+                "fresh install with corrupt Cursor keeps TotalsForModel(Grok) honestly null");
+
+            Preferences.Forget();
+            var persisted = Preferences.Get<Dictionary<string, TokenTotals>>(CostStore.ModelTotalsKey);
+            Expect(persisted is not null && !persisted.ContainsKey(nameof(DisplayProvider.Grok))
+                && persisted.Count == 5
+                && persisted[nameof(DisplayProvider.Claude)].Today == 17_000,
+                "fresh install persists only the 5 clean families without fabricating Grok");
+        });
+    }
+
+    private static void WriteSampleTodayLogs(string tsIso, long tsMs)
+    {
+        var agyLog = Path.Combine(IslandPaths.Home, ".gemini", "antigravity", "brain", "conv-stage3", ".system_generated", "logs", "transcript_full.jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(agyLog)!);
+        File.WriteAllText(agyLog,
+            $$$"""{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"{{{tsIso}}}","model":"gemini-4-neon","input_tokens":4000,"cache_read_tokens":6000,"output_tokens":1000}""" + "\n"
+            + $$$"""{"step_index":2,"source":"MODEL","type":"PLANNER_RESPONSE","created_at":"{{{tsIso}}}","model":"claude-opus-5-5","input_tokens":5000,"cache_read_tokens":10000,"output_tokens":2000}""" + "\n");
+
+        var kimiLog = Path.Combine(IslandPaths.KimiSessionsRoot, "proj", "session_1", "agents", "main", "wire.jsonl");
+        Directory.CreateDirectory(Path.GetDirectoryName(kimiLog)!);
+        File.WriteAllText(kimiLog,
+            $$$"""{"type":"usage.record","time":{{{tsMs}}},"model":"deepseek/deepseek-flash","agentId":"a1","usageScope":"s1","usage":{"inputOther":3000,"output":500,"inputCacheRead":2000,"inputCacheCreation":0}}""" + "\n");
+    }
+
+    private static void RunInIsolatedCostRoot(string prefix, Action<DateTimeOffset, DateTimeOffset> body)
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), prefix + Guid.NewGuid().ToString("N"));
+        var tempRoot = Path.Combine(tempDir, "world");
+        var tempSettings = Path.Combine(tempDir, "settings.json");
+        var prevRoot = IslandPaths.RootOverride;
+        var prevCacheDir = IslandPaths.CacheDirOverride;
+        var prevPrefs = Preferences.FileOverride;
+        try
+        {
+            Directory.CreateDirectory(tempRoot);
+            IslandPaths.RootOverride = tempRoot;
+            IslandPaths.CacheDirOverride = Path.Combine(tempDir, "cache");
+            Preferences.FileOverride = tempSettings;
+            Preferences.Forget();
+
+            var localNow = DateTimeOffset.Now;
+            var safeToday = new DateTimeOffset(localNow.Date, localNow.Offset).AddSeconds(1);
+            if (safeToday > localNow) safeToday = localNow;
+            body(localNow, safeToday);
+        }
+        finally
+        {
+            IslandPaths.RootOverride = prevRoot;
+            IslandPaths.CacheDirOverride = prevCacheDir;
+            Preferences.FileOverride = prevPrefs;
+            Preferences.Forget();
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static void AssertZeroUnobservedExceptions(Action run)
+    {
+        var unobserved = new List<Exception>();
+        EventHandler<UnobservedTaskExceptionEventArgs> onUnobserved = (_, args) =>
+        {
+            lock (unobserved) unobserved.Add(args.Exception);
+            args.SetObserved();
+        };
+        TaskScheduler.UnobservedTaskException += onUnobserved;
+        try
+        {
+            run();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+        }
+        finally
+        {
+            TaskScheduler.UnobservedTaskException -= onUnobserved;
+        }
+        Expect(unobserved.Count == 0,
+            $"CostStore.Refresh raises zero UnobservedTaskException (got {unobserved.Count})");
     }
 
     private static void TestColdStartFallbackAndMixedCrossDayAsOf()
