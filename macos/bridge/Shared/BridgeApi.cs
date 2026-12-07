@@ -122,10 +122,11 @@ public static class BridgeApi
 
     /// What Core sees on this machine, as ids, counts and states only: no
     /// titles, paths, e-mail addresses or tokens. Sessions and token totals
-    /// come from the agents' local files; "fetch":true also asks Claude's and
-    /// Codex's usage endpoints for their quota windows, which uses (and may
-    /// rotate) the stored login the way the app does. Antigravity, Grok and
-    /// Cursor no longer have a quota to read.
+    /// come from the agents' local files; "fetch":true also asks Codex's usage
+    /// endpoint for its quota windows, which uses (and may rotate) the stored
+    /// login the way the app does. Antigravity's status is read only from
+    /// AntigravityUsageStore.Shared without spawning external processes; Grok
+    /// and Cursor have no quota endpoint.
     private static string Diagnose(JsonElement request)
     {
         var fetch = request.TryGetProperty("fetch", out var f) && f.ValueKind == JsonValueKind.True;
@@ -206,10 +207,8 @@ public static class BridgeApi
             json.WriteEndObject();
 
             var agyStore = AntigravityUsageStore.Shared;
-            var agyProbeEnabled = OperatingSystem.IsWindows();
-            var agyReason = agyProbeEnabled
-                ? (agyStore.ErrorCaption is { Length: > 0 } err ? SafeCaption(err) : "ok")
-                : "PlatformUnsupported";
+            var agyProbeEnabled = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
+            var agyReason = AntigravityReason(agyStore, agyProbeEnabled);
             json.WriteStartObject("antigravity");
             json.WriteString("platform", OperatingSystem.IsMacOS() ? "macos" : OperatingSystem.IsWindows() ? "windows" : "other");
             json.WriteString("circuit", agyStore.Circuit.ToString());
@@ -366,6 +365,30 @@ public static class BridgeApi
 
     private static string SafeCaption(string error) =>
         error.Length <= 40 && error.All(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or ':') ? error : "(other)";
+
+    /// 将 AntigravityUsageProbe 预定义静态脱敏文案映射为简短可读 reason 标识，避免被 SafeCaption 折为 "(other)"。
+    internal static string AntigravityReason(AntigravityUsageStore store, bool probeEnabled)
+    {
+        if (!probeEnabled) return "PlatformUnsupported";
+        if (store.ErrorCaption is { Length: > 0 } err)
+        {
+            return err switch
+            {
+                AntigravityUsageProbe.AuthFailedMessage => "auth_failed",
+                AntigravityUsageProbe.NotInstalledMessage => "not_installed",
+                AntigravityUsageProbe.UnsupportedVersionMessage => "unsupported_version",
+                AntigravityUsageProbe.TimeoutMessage => "timeout",
+                AntigravityUsageProbe.OfflineMessage => "offline",
+                AntigravityUsageProbe.NoResponseMessage => "no_response",
+                AntigravityUsageProbe.MacNotEnabledMessage => "mac_not_enabled",
+                _ => SafeCaption(err),
+            };
+        }
+        if (store.Snapshot is not null) return "ok";
+        return store.Circuit == AntigravityUsageStore.CircuitState.UnsupportedOpen
+            ? "UnsupportedOpen"
+            : "awaiting";
+    }
 
     private static T Safe<T>(Func<T> read, T fallback)
     {

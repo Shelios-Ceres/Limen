@@ -80,3 +80,24 @@ find ~/Library/Application\ Support/<folder> -maxdepth 3 -type d | sed "s#$HOME#
 ```
 
 Run section 1 once more while the **Kimi** app (the desktop client, not Kimi Code) is open, and say which line in its output is the client.
+
+## 8. Antigravity CLI (`agy`) permissions and lingering child processes (read-only)
+
+Checks whether a native Mach-O `agy` binary is installed with execute permission (`X_OK`) and confirms zero lingering `agy` child processes remain after Limen finishes a quota refresh. Names, file types, permissions and PIDs only — never opens credentials, Keychain items or config files.
+
+```sh
+for p in ~/.local/agy/bin/agy ~/Library/Application\ Support/agy/bin/agy /opt/homebrew/bin/agy /usr/local/bin/agy; do
+  if [ -e "$p" ] || [ -L "$p" ]; then
+    ls -la "$p" | sed "s#$HOME#~#g"
+    file -L "$p" | sed "s#$HOME#~#g"
+  fi
+done
+```
+
+Check running `agy` processes (PID, PPID, PGID, state and path only):
+
+```sh
+ps -axo pid=,ppid=,pgid=,stat=,comm= | grep -i -E '(^|/)agy$' | sed "s#$HOME#~#g"
+```
+
+When no interactive `agy` terminal session is open and Limen is idle after a refresh, the second command should print nothing (**0 lingering child processes**).

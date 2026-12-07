@@ -271,7 +271,9 @@ internal static class ProcessSurfaceEngine
     // MARK: - macOS 纯函数入口面分类（跨平台可单测，衔接 Phase B2 完整 SurfaceOpen 门控）
 
     /// 纯函数：将已过滤 OwnProcesses 的 macOS 进程表分类为入口面 Reading（Open / Unknown）。
-    /// - agy 直接进程名或 Path 含 "/agy/" -> 读命令行解析 CommandTraits，不可读记 Unknown，非 -p/--print/--prompt 记 AgyCli；
+    /// - 首先排除 .app/Contents/Frameworks/ 下的 Electron/Chromium Helper 子进程；
+    /// - agy CLI：仅当可执行文件名（basename / entry.Name）为 "agy"，或非 .app bundle 的 "antigravity"
+    ///   且 Path 含 "/agy/" 时读命令行解析 CommandTraits，不可读记 Unknown，非 -p/--print/--prompt 记 AgyCli；
     /// - MacAgentNames.Resolve 命中 "Antigravity"（含 .app/Contents/MacOS/ 主可执行文件，排除 Helper / Frameworks）->
     ///   读命令行，不可读记 Unknown，排除 traits.Type || traits.Import 后记 AntigravityApp；
     /// - 同时识别 Claude / Codex / DeepSeek / Grok / Cursor / Kimi 对应入口面。
@@ -286,19 +288,28 @@ internal static class ProcessSurfaceEngine
         {
             var normalizedPath = entry.Path?.Replace('\\', '/');
 
-            // 1. agy CLI 优先判定（含直接进程名 "agy" 或路径含 "/agy/" 的 antigravity CLI 包装）
-            if (string.Equals(entry.Name, "agy", StringComparison.OrdinalIgnoreCase)
-                || (normalizedPath is not null && normalizedPath.Contains("/agy/", StringComparison.OrdinalIgnoreCase)))
+            // 0. 优先排除 macOS .app/Contents/Frameworks/ 下的 Electron/Chromium Helper 子进程
+            if (normalizedPath is not null && normalizedPath.Contains(".app/Contents/Frameworks/", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            // 1. agy CLI 判定：仅当可执行文件名（basename / entry.Name）为 "agy"，
+            //    或非 .app bundle 的 "antigravity" 且路径含 "/agy/" 时进入 AgyCli，
+            //    避免 "/Users/agy/other-tool" 或 "/Users/agy/.../Antigravity.app/..." 路径误判。
+            var fileName = ExtractPosixBaseName(normalizedPath);
+            var isAgyCli =
+                string.Equals(entry.Name, "agy", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(fileName, "agy", StringComparison.OrdinalIgnoreCase)
+                || (normalizedPath is not null
+                    && normalizedPath.Contains("/agy/", StringComparison.OrdinalIgnoreCase)
+                    && !normalizedPath.Contains(".app/", StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(fileName ?? entry.Name, "antigravity", StringComparison.OrdinalIgnoreCase));
+            if (isAgyCli)
             {
                 var traits = AgentSurfaces.CommandTraits.Parse(readCommandLine(entry.Id));
                 if (!traits.Read) unknown.Add(AgentSurface.AgyCli);
                 else if (!traits.Print) open.Add(AgentSurface.AgyCli);
-                continue;
-            }
-
-            // 排除 macOS .app/Contents/Frameworks/ 下的 Electron/Chromium Helper 子进程
-            if (normalizedPath is not null && normalizedPath.Contains(".app/Contents/Frameworks/", StringComparison.OrdinalIgnoreCase))
-            {
                 continue;
             }
 
@@ -309,6 +320,13 @@ internal static class ProcessSurfaceEngine
             {
                 case "antigravity":
                 {
+                    if (normalizedPath is not null
+                        && normalizedPath.Contains(".app/", StringComparison.OrdinalIgnoreCase)
+                        && MacAgentNames.BundleName(normalizedPath) is null)
+                    {
+                        // .app/Contents/Resources/ 等 bundle 内非主入口可执行文件，不算桌面主进程也不算 CLI
+                        break;
+                    }
                     var traits = AgentSurfaces.CommandTraits.Parse(readCommandLine(entry.Id));
                     if (!traits.Read) unknown.Add(AgentSurface.AntigravityApp);
                     else if (!traits.Type && !traits.Import) open.Add(AgentSurface.AntigravityApp);
@@ -430,5 +448,14 @@ internal static class ProcessSurfaceEngine
 
         unknown.ExceptWith(open);
         return new AgentSurfaces.Reading(open, unknown);
+    }
+
+    private static string? ExtractPosixBaseName(string? normalizedPath)
+    {
+        if (string.IsNullOrEmpty(normalizedPath)) return null;
+        var trimmed = normalizedPath.TrimEnd('/');
+        if (trimmed.Length == 0) return null;
+        var slash = trimmed.LastIndexOf('/');
+        return slash >= 0 ? trimmed[(slash + 1)..] : trimmed;
     }
 }

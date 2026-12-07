@@ -415,10 +415,12 @@ public static class PhaseB1BridgeContractTests
             Expect(!string.IsNullOrWhiteSpace(agy.GetProperty("circuit").GetString()), "antigravity.circuit non-empty");
             Expect(agy.TryGetProperty("probeEnabled", out JsonElement _), "antigravity.probeEnabled present");
             Expect(!string.IsNullOrWhiteSpace(agy.GetProperty("reason").GetString()), "antigravity.reason non-empty");
-            if (OperatingSystem.IsMacOS())
+            if (OperatingSystem.IsWindows() || OperatingSystem.IsMacOS())
             {
-                Expect(!agy.GetProperty("probeEnabled").GetBoolean() && agy.GetProperty("reason").GetString() == "PlatformUnsupported",
-                    "macOS diagnose reports PlatformUnsupported without spawning processes");
+                Expect(agy.GetProperty("probeEnabled").GetBoolean(),
+                    "Windows and macOS diagnose report antigravity.probeEnabled = true without spawning processes");
+                Expect(agy.GetProperty("reason").GetString() != "PlatformUnsupported",
+                    "Windows and macOS diagnose must not report PlatformUnsupported");
             }
         });
     }

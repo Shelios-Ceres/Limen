@@ -8,14 +8,14 @@ using AgentIsland.Model;
 
 namespace AgentIsland.Usage;
 
-/// Windows 上通过原生 `agy.exe usage --json` 读取 Antigravity 4 桶额度（Gemini 5h/Weekly + 3P 5h/Weekly）。
+/// Windows 与 macOS 上通过原生 `agy usage --json` 读取 Antigravity 4 桶额度（Gemini 5h/Weekly + 3P 5h/Weekly）。
 ///
 /// 安全硬防线：
-/// 1. 七件套完整空目录隔离：白名单构造环境，严禁透传真实 USERPROFILE/HOME/HOMEDRIVE/HOMEPATH/
-///    LOCALAPPDATA/APPDATA/TEMP/TMP/ANTIGRAVITY_GEMINI_DIR，全部 7 个路径变量强制指向独立临时隔离根目录；
+/// 1. 七件套完整空目录隔离：白名单构造环境，严禁透传真实 HOME/USERPROFILE/TMPDIR/XDG_*/ANTIGRAVITY_GEMINI_DIR 等；
 ///    隔离目录创建失败即 fail-closed 放弃启动，绝不回退真实环境。
-/// 2. 原子 Job Object（KILL_ON_JOB_CLOSE，不设 ActiveProcessLimit=1）+ 挂起态登记 OwnProcesses +
-///    强制注入 BROWSER/禁用自更新/非交互无头/禁用 Nuntia 与 Memoria Hook，不经 shell，仅接受原生 .exe，25s 超时。
+/// 2. Windows 走原子 Job Object（KILL_ON_JOB_CLOSE），macOS 走 POSIX 进程组 posix_spawn（独立 pgid + 挂起态登记 OwnProcesses +
+///    FD_CLOEXEC + stdin=/dev/null + 超时/取消整组 SIGTERM->400ms->SIGKILL）；强制注入 BROWSER/禁用自更新/非交互无头/禁用 Hook，
+///    不经 shell，仅接受原生二进制（Windows .exe / macOS Mach-O），25s 超时。
 /// 3. 1970 epoch 归一化（<= 1970-01-02T00:00:00Z 置为 null）与严格脱敏（绝不返回或记录原始 stderr/邮箱/token）。
 public static class AntigravityUsageProbe
 {
@@ -73,7 +73,7 @@ public static class AntigravityUsageProbe
         "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
     ];
 
-    // 七件套隔离环境变量名。
+    // 七件套隔离环境变量名（Windows）。
     internal static readonly string[] IsolatedKeys =
     [
         "USERPROFILE",
@@ -84,6 +84,30 @@ public static class AntigravityUsageProbe
         "TMP",
         "ANTIGRAVITY_GEMINI_DIR",
     ];
+
+    // macOS 严格环境变量白名单：仅保留基础运行、区域、网络代理与 TLS 证书变量；
+    // 严禁透传真实 HOME / TMPDIR / XDG_* / GEMINI_API_KEY / AGY_ADC_AUTH / SSH_* / TERM 等。
+    private static readonly string[] MacKeptEnvironment =
+    [
+        "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+        "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+        "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE",
+    ];
+
+    // macOS POSIX 隔离七件套环境变量名。
+    internal static readonly string[] MacIsolatedKeys =
+    [
+        "HOME",
+        "TMPDIR",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "ANTIGRAVITY_GEMINI_DIR",
+    ];
+
+    private static readonly string[] MacUsageArguments = ["usage", "--json"];
 
     // 硬防线 2 固定注入的防御变量（BROWSER 单独按系统目录拼装）。
     private static readonly (string Name, string Value)[] ForcedDefenseEnvironment =
@@ -126,15 +150,19 @@ public static class AntigravityUsageProbe
         "http 403",
         " 401 ",
         " 403 ",
+        "errsecinteractionnotallowed",
+        "keyring is locked",
+        "keychain",
     ];
 
     // MARK: - Test seams
 
-    /// 原生 agy.exe 路径；找不到返回 null。先直接查默认原生路径，避免无谓触发 CLILocator 全量扫描。
+    /// 原生 agy 二进制路径；找不到返回 null。先直接查默认原生路径，避免无谓触发 CLILocator 全量扫描。
     internal static Func<string?> Locate { get; set; } = DefaultLocate;
 
     private static string? DefaultLocate()
     {
+        if (OperatingSystem.IsMacOS()) return DefaultLocateMac();
         var localAppData = IslandPaths.LocalAppData;
         if (!string.IsNullOrWhiteSpace(localAppData))
         {
@@ -144,7 +172,30 @@ public static class AntigravityUsageProbe
         return ChooseAgy(Trigger.CLILocator.PathFor(DisplayProvider.Antigravity), localAppData, File.Exists);
     }
 
-    /// 隔离临时目录的父目录（默认 %LOCALAPPDATA%\Limen\cache\agy-usage-iso）。
+    [SupportedOSPlatform("macos")]
+    internal static string? DefaultLocateMac()
+    {
+        var home = IslandPaths.Home;
+        if (ChooseAgyMac(
+                located: null,
+                home,
+                IsRegularFile,
+                ResolveSymlinkFinalTarget,
+                PosixProcessGroupRunner.IsMachOBinary,
+                PosixProcessGroupRunner.HasExecutePermission) is { } standard)
+        {
+            return standard;
+        }
+        return ChooseAgyMac(
+            Trigger.CLILocator.PathFor(TriggerTool.Antigravity),
+            home,
+            IsRegularFile,
+            ResolveSymlinkFinalTarget,
+            PosixProcessGroupRunner.IsMachOBinary,
+            PosixProcessGroupRunner.HasExecutePermission);
+    }
+
+    /// 隔离临时目录的父目录（Windows: %LOCALAPPDATA%\Limen\cache\agy-usage-iso；macOS: ~/Library/Caches/Limen/agy-usage-iso）。
     internal static Func<string> IsoBaseDirectory { get; set; } =
         () => Path.Combine(IslandPaths.CacheDir, "agy-usage-iso");
 
@@ -161,13 +212,192 @@ public static class AntigravityUsageProbe
         return exists(located) ? located : null;
     }
 
+    /// macOS 原生 agy 解析：仅接受绝对路径、解析符号链接最终目标、常规文件 + 真实 Mach-O 二进制 + X_OK 可执行位。
+    /// 查找顺序：~/.local/agy/bin/agy -> ~/Library/Application Support/agy/bin/agy -> /opt/homebrew/bin/agy -> /usr/local/bin/agy -> located。
+    internal static string? ChooseAgyMac(
+        string? located,
+        string homeDir,
+        Func<string, bool> isRegularFile,
+        Func<string, string?> resolveFinalTarget,
+        Func<string, bool> isMachO,
+        Func<string, bool> isExecutable)
+    {
+        var candidates = new List<string>(5);
+        if (!string.IsNullOrWhiteSpace(homeDir))
+        {
+            candidates.Add(Path.Combine(homeDir, ".local", "agy", "bin", "agy"));
+            candidates.Add(Path.Combine(homeDir, "Library", "Application Support", "agy", "bin", "agy"));
+        }
+        candidates.Add("/opt/homebrew/bin/agy");
+        candidates.Add("/usr/local/bin/agy");
+        if (!string.IsNullOrWhiteSpace(located))
+        {
+            candidates.Add(located);
+        }
+
+        foreach (var candidate in candidates)
+        {
+            if (ValidateMacBinary(candidate, isRegularFile, resolveFinalTarget, isMachO, isExecutable) is { } valid)
+            {
+                return valid;
+            }
+        }
+        return null;
+    }
+
+    internal static string? ValidateMacBinary(
+        string? candidate,
+        Func<string, bool> isRegularFile,
+        Func<string, string?> resolveFinalTarget,
+        Func<string, bool> isMachO,
+        Func<string, bool> isExecutable)
+    {
+        if (string.IsNullOrWhiteSpace(candidate) || !IsAbsolutePath(candidate)) return null;
+        var resolved = resolveFinalTarget(candidate);
+        if (string.IsNullOrWhiteSpace(resolved) || !IsAbsolutePath(resolved)) return null;
+        if (!isRegularFile(resolved)) return null;
+        if (!isMachO(resolved)) return null;
+        if (!isExecutable(resolved)) return null;
+        return resolved;
+    }
+
+    internal static bool IsAbsolutePath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        if (OperatingSystem.IsMacOS()) return path.StartsWith('/');
+        return Path.IsPathFullyQualified(path) || path.StartsWith('/');
+    }
+
+    internal static bool IsRegularFile(string path)
+    {
+        try
+        {
+            return File.Exists(path) && !Directory.Exists(path);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static string? ResolveSymlinkFinalTarget(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return null;
+            var info = new FileInfo(path);
+            var target = info.ResolveLinkTarget(returnFinalTarget: true);
+            var resolved = target is not null ? target.FullName : info.FullName;
+            if (Directory.Exists(resolved) || !File.Exists(resolved)) return null;
+            return resolved;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static readonly SemaphoreSlim SingleFlight = new(1, 1);
 
-    /// 执行一次隔离探测。非 Windows 平台安全降级为 PlatformUnsupported；绝不抛出未捕获异常。
+    /// 执行一次隔离探测。Windows 走 Job Object，macOS 走 POSIX 进程组；其他平台安全降级为 PlatformUnsupported；绝不抛出未捕获异常。
     public static Task<Outcome> Fetch(CancellationToken ct = default)
     {
-        if (!OperatingSystem.IsWindows()) return Task.FromResult<Outcome>(new Outcome.PlatformUnsupported());
-        return FetchWindowsAsync(ct);
+        if (OperatingSystem.IsWindows()) return FetchWindowsAsync(ct);
+        if (OperatingSystem.IsMacOS()) return FetchMacAsync(ct);
+        return Task.FromResult<Outcome>(new Outcome.PlatformUnsupported());
+    }
+
+    [SupportedOSPlatform("macos")]
+    private static async Task<Outcome> FetchMacAsync(CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return new Outcome.Skipped();
+        bool entered;
+        try
+        {
+            entered = await SingleFlight.WaitAsync(0, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return new Outcome.Skipped();
+        }
+        if (!entered)
+        {
+            return new Outcome.Skipped();
+        }
+        try
+        {
+            return await Task.Run(() => RunMac(ct), CancellationToken.None).ConfigureAwait(false);
+        }
+        catch
+        {
+            return new Outcome.TransientFailed(NoResponseMessage);
+        }
+        finally
+        {
+            SingleFlight.Release();
+        }
+    }
+
+    [SupportedOSPlatform("macos")]
+    private static Outcome RunMac(CancellationToken ct) =>
+        ExecuteMacProbe(
+            Locate,
+            IsoBaseDirectory,
+            Environment.GetEnvironmentVariable,
+            (exe, args, cwd, env, timeout, token) => PosixProcessGroupRunner.RunCapture(exe, args, cwd, env, timeout, token),
+            IsRegularFile,
+            ResolveSymlinkFinalTarget,
+            PosixProcessGroupRunner.IsMachOBinary,
+            PosixProcessGroupRunner.HasExecutePermission,
+            ct);
+
+    /// macOS 隔离探测核心执行流（可跨平台离线单测 fail-closed 隔离目录创建失败、环境构造与清理）。
+    internal static Outcome ExecuteMacProbe(
+        Func<string?> locate,
+        Func<string> isoBaseDirectory,
+        Func<string, string?> readEnv,
+        Func<string, IReadOnlyList<string>, string, IReadOnlyDictionary<string, string>, TimeSpan, CancellationToken, PosixProcessGroupRunner.CaptureOutput?> runCapture,
+        Func<string, bool> isRegularFile,
+        Func<string, string?> resolveFinalTarget,
+        Func<string, bool> isMachO,
+        Func<string, bool> isExecutable,
+        CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested) return new Outcome.Skipped();
+        var resolved = ValidateMacBinary(locate(), isRegularFile, resolveFinalTarget, isMachO, isExecutable);
+        if (resolved is null)
+        {
+            return new Outcome.NotInstalled();
+        }
+
+        string? isoRoot;
+        try
+        {
+            isoRoot = CreateMacIsolationRoot(isoBaseDirectory());
+        }
+        catch
+        {
+            // 硬防线 1：隔离目录创建失败必须 fail-closed，绝不回退真实 HOME！
+            return new Outcome.TransientFailed(NoResponseMessage);
+        }
+
+        try
+        {
+            var env = BuildMacEnvironment(isoRoot, readEnv);
+            var captured = runCapture(resolved, MacUsageArguments, isoRoot, env, Budget, ct);
+            if (captured is null) return new Outcome.TransientFailed(NoResponseMessage);
+            if (captured.Cancelled) return new Outcome.Skipped();
+            if (captured.TimedOut) return new Outcome.TransientFailed(TimeoutMessage);
+            return ParseOutput(captured.Stdout, captured.Stderr, captured.ExitCode);
+        }
+        catch
+        {
+            return new Outcome.TransientFailed(NoResponseMessage);
+        }
+        finally
+        {
+            TryDeleteDirectory(isoRoot);
+        }
     }
 
     [SupportedOSPlatform("windows")]
@@ -243,7 +473,19 @@ public static class AntigravityUsageProbe
         }
     }
 
-    /// 创建七件套隔离根目录及其子目录结构。任一步失败直接抛出，调用方必须 fail-closed。
+    /// 创建 macOS 独立空隔离目录（<baseDirectory>/<guid>）。任一步失败直接抛出，调用方必须 fail-closed 绝不回退真实 HOME。
+    internal static string CreateMacIsolationRoot(string baseDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(baseDirectory))
+        {
+            throw new ArgumentException("Isolation base directory cannot be empty.", nameof(baseDirectory));
+        }
+        var isoRoot = Path.GetFullPath(Path.Combine(baseDirectory, Guid.NewGuid().ToString("N")));
+        Directory.CreateDirectory(isoRoot);
+        return isoRoot;
+    }
+
+    /// 创建七件套隔离根目录及其子目录结构（Windows）。任一步失败直接抛出，调用方必须 fail-closed。
     internal static string CreateIsolationRoot(string baseDirectory)
     {
         if (string.IsNullOrWhiteSpace(baseDirectory))
@@ -291,6 +533,37 @@ public static class AntigravityUsageProbe
             start.Environment[name] = value;
         }
         return start;
+    }
+
+    /// 构造 macOS POSIX 七件套隔离 + 严格白名单 + 5 防御变量的环境变量表（纯函数，可直接离线单测）。
+    /// 使用大小写敏感字典（StringComparer.Ordinal）以同时保留大小写代理环境变量。
+    internal static Dictionary<string, string> BuildMacEnvironment(string isoRoot, Func<string, string?> baseEnv)
+    {
+        if (string.IsNullOrWhiteSpace(isoRoot))
+        {
+            throw new ArgumentException("Isolation root must not be empty.", nameof(isoRoot));
+        }
+        var fullRoot = Path.GetFullPath(isoRoot);
+        var env = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var name in MacKeptEnvironment)
+        {
+            if (baseEnv(name) is { } value) env[name] = value;
+        }
+
+        // 硬防线 1：POSIX 七件套全部强制指向独立空隔离根目录，绝不透传真实 HOME / XDG_* / TMPDIR / ANTIGRAVITY_GEMINI_DIR。
+        foreach (var key in MacIsolatedKeys)
+        {
+            env[key] = fullRoot;
+        }
+
+        // 硬防线 2：5 个防弹窗/防污染防御变量。
+        env["BROWSER"] = "/usr/bin/true";
+        foreach (var (name, value) in ForcedDefenseEnvironment)
+        {
+            env[name] = value;
+        }
+        return env;
     }
 
     /// 构造七件套完整隔离 + 白名单 + 5 防御变量的环境变量表（纯函数，可直接单测）。
