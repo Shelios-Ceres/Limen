@@ -46,18 +46,22 @@ public sealed class ProviderVisibilityStore : INotifyPropertyChanged
         ? IsDetected(DisplayProvider.Grok) || IsDetected(DisplayProvider.Cursor)
         : IsDetected(provider);
 
-    /// One choice per character: Cursor follows Grok's.
-    public bool IsShown(DisplayProvider provider) =>
-        DrawerStore.Shared.IsShown(provider.Character(), IsCharacterDetected(provider));
+    /// Windows 端为纯宿主数据源启停（已安装默认启用、未安装恒禁用，不将 Cursor 耦合到 Grok）；
+    /// macOS 端保留旧的字符折叠语义（Cursor 跟随 Grok）。
+    public bool IsShown(DisplayProvider provider) => OperatingSystem.IsMacOS()
+        ? DrawerStore.Shared.IsShown(provider.Character(), IsCharacterDetected(provider))
+        : DrawerStore.Shared.IsShown(provider, IsDetected(provider));
 
     /// Single accessor for call sites holding a TriggerTool.
     public bool IsVisible(TriggerTool tool) => IsShown(tool.ToDisplayProvider());
 
-    public void SetShown(DisplayProvider provider, bool shown) => DrawerStore.Shared.SetShown(provider.Character(), shown);
+    public void SetShown(DisplayProvider provider, bool shown) =>
+        DrawerStore.Shared.SetShown(OperatingSystem.IsMacOS() ? provider.Character() : provider, shown);
 
     /// Hidden by the user: out of the drawer, its menus, Usage & cost and
     /// the Agents page's own groups.
-    public bool IsHidden(DisplayProvider provider) => DrawerStore.Shared.IsHidden(provider.Character());
+    public bool IsHidden(DisplayProvider provider) =>
+        DrawerStore.Shared.IsHidden(OperatingSystem.IsMacOS() ? provider.Character() : provider);
 
     public bool ClaudeDetected => IsDetected(DisplayProvider.Claude);
     public bool CodexDetected => IsDetected(DisplayProvider.Codex);
@@ -76,31 +80,26 @@ public sealed class ProviderVisibilityStore : INotifyPropertyChanged
         if (changed) Raise();
     }
 
-    private static bool Probe(DisplayProvider provider)
+    internal static bool Probe(DisplayProvider provider) => provider switch
     {
-        var home = IslandPaths.Home;
-        return provider switch
-        {
-            DisplayProvider.Claude => HasDir(home, ".claude") || HasDir(home, ".config", "claude"),
-            DisplayProvider.Codex => HasDir(home, ".codex"),
-            // 只看文件或目录在不在，不读内容。
-            // Antigravity：运行过 agy 或 IDE 就会建数据目录。
-            DisplayProvider.Antigravity => AntigravityCredentials.Detected,
-            // Grok：会话目录、auth.json 或 Grok Bot 安装路径在不在。
-            DisplayProvider.Grok => DetectGrok(Directory.Exists, File.Exists, GrokBot.Installed),
-            // Cursor：编辑器状态库在不在。
-            DisplayProvider.Cursor => File.Exists(IslandPaths.CursorStateDb),
-            // Kimi Code 和 DeepSeek 首次使用时会写会话目录。
-            DisplayProvider.Kimi => Directory.Exists(IslandPaths.KimiSessionsRoot) || Directory.Exists(IslandPaths.KimiWorkSessionsRoot),
-            DisplayProvider.DeepSeek => Directory.Exists(IslandPaths.DeepSeekSessionsRoot),
-            _ => false,
-        };
-    }
+        DisplayProvider.Claude => IslandPaths.ClaudeConfigRoots.Any(Directory.Exists)
+            || IslandPaths.ClaudeProjectRoots.Any(Directory.Exists),
+        DisplayProvider.Codex => Directory.Exists(IslandPaths.CodexHome),
+        // 只看文件或目录在不在，不读内容。
+        // Antigravity：运行过 agy 或 IDE 就会建数据目录。
+        DisplayProvider.Antigravity => AntigravityCredentials.Detected,
+        // Grok：会话目录、auth.json 或 Grok Bot 安装路径在不在。
+        DisplayProvider.Grok => DetectGrok(Directory.Exists, File.Exists, GrokBot.Installed),
+        // Cursor：编辑器状态库在不在。
+        DisplayProvider.Cursor => File.Exists(IslandPaths.CursorStateDb),
+        // Kimi Code 和 DeepSeek 首次使用时会写会话目录。
+        DisplayProvider.Kimi => Directory.Exists(IslandPaths.KimiSessionsRoot) || Directory.Exists(IslandPaths.KimiWorkSessionsRoot),
+        DisplayProvider.DeepSeek => Directory.Exists(IslandPaths.DeepSeekSessionsRoot),
+        _ => false,
+    };
 
     internal static bool DetectGrok(Func<string, bool> dirExists, Func<string, bool> fileExists, bool botInstalled) =>
         dirExists(IslandPaths.GrokSessionsRoot) || fileExists(IslandPaths.GrokAuthFilePath) || botInstalled;
-
-    private static bool HasDir(params string[] parts) => Directory.Exists(Path.Combine(parts));
 
     /// Everything here derives from detection plus DrawerStore, so one
     /// "all properties" notification covers every reader.

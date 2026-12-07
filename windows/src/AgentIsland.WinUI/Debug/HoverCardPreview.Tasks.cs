@@ -132,13 +132,12 @@ internal sealed partial class HoverCardPreview
 
     private static IReadOnlyList<StatusTaskRow> Rows(bool pixel, IEnumerable<(ScannedSession Session, AgentPhase Phase, string? Detail)> sessions,
         SessionMetrics? metrics = null,
-        DisplayProvider? targetCharacter = null,
-        PetRoutingMode routingMode = PetRoutingMode.ByHost)
+        DisplayProvider? targetCharacter = null)
     {
         var list = sessions.ToList();
         var phases = list.ToDictionary(s => s.Session.Id, s => new PhaseReading(s.Phase, s.Detail, ShotNow));
         var each = list.ToDictionary(s => s.Session.Id, _ => metrics ?? SampleMetrics);
-        return StatusTaskRows.Build(list.Select(s => s.Session), phases, ShotNow, pixel, each, targetCharacter, routingMode);
+        return StatusTaskRows.Build(list.Select(s => s.Session), phases, ShotNow, pixel, each, targetCharacter);
     }
 
     private StatusCard Card(DisplayProvider provider, string name, string? plan, IReadOnlyList<StatusTaskRow> rows, StatusQuota? quota, long today, long month) =>
@@ -282,8 +281,7 @@ internal sealed partial class HoverCardPreview
                     (agyErr, AgentPhase.Failed, (string?)null),
                     (nativeWork, AgentPhase.Writing, (string?)"Edit"),
                 },
-                targetCharacter: DisplayProvider.Claude,
-                routingMode: PetRoutingMode.ByModel),
+                targetCharacter: DisplayProvider.Claude),
             ClaudeQuota(), 1_200_000, 38_400_000);
     }
 }

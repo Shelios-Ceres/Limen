@@ -27,12 +27,10 @@ public static class ModelFamilyRouter
         return MatchFamily(normalized);
     }
 
-    /// Routes a session to its target desktop character under the chosen mode.
-    public static DisplayProvider Route(TriggerTool hostTool, string? modelId, PetRoutingMode mode) => mode switch
-    {
-        PetRoutingMode.ByHost => hostTool.ToDisplayProvider().Character(),
-        _ => (FamilyOf(modelId) ?? hostTool.ToDisplayProvider()).Character(),
-    };
+    /// Routes a session to its target desktop character by its active model family,
+    /// falling back to the host tool when the model id is unknown or synthetic.
+    public static DisplayProvider Route(TriggerTool hostTool, string? modelId) =>
+        (FamilyOf(modelId) ?? hostTool.ToDisplayProvider()).Character();
 
     /// Compact host provenance badge shown on cross-host HoverCard task rows.
     public static string HostBadge(TriggerTool hostTool) => hostTool switch

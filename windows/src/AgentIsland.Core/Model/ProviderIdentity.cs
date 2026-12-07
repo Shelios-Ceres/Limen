@@ -41,10 +41,6 @@ public static class ProviderIdentity
 
     public static string HostDisplayName(TriggerTool tool) => DisplayName(tool);
 
-    /// Character title for the active routing mode: model family in ByModel, host name in ByHost.
-    public static string CharacterDisplayName(DisplayProvider provider, PetRoutingMode mode) =>
-        mode == PetRoutingMode.ByHost ? HostDisplayName(provider) : ModelDisplayName(provider);
-
     /// Brand accent. Grok's steel and Cursor's bone are near-white: on light
     /// surfaces use the ink stand-ins the UI themes define.
     public static uint Accent(DisplayProvider provider) => provider switch

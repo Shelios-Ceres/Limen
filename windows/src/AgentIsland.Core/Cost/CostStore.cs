@@ -245,7 +245,7 @@ public sealed class CostStore : INotifyPropertyChanged
     internal static DisplayProvider RouteEventFamily(TokenEvent tokenEvent, IReadOnlyDictionary<string, string>? kimiRoutes = null)
     {
         var effectiveModel = ResolveRoutingModel(tokenEvent, kimiRoutes);
-        return ModelFamilyRouter.Route(tokenEvent.Provider, effectiveModel, PetRoutingMode.ByModel);
+        return ModelFamilyRouter.Route(tokenEvent.Provider, effectiveModel);
     }
 
     /// Merges friendly model display names across hosts so cross-host models retain readable names.

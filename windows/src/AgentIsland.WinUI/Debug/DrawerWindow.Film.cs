@@ -51,8 +51,8 @@ internal sealed partial class DrawerWindow
         await Step("edge back", () => store.Side = side, 1500);
         if (_bots.Where(b => b.Visible).Skip(1).FirstOrDefault() is { } second)
         {
-            await Step($"leave {second.Provider}", () => ProviderVisibilityStore.Shared.SetShown(second.Provider, false), 1200);
-            await Step($"appear {second.Provider}", () => ProviderVisibilityStore.Shared.SetShown(second.Provider, true), 1200);
+            await Step($"leave {second.Provider}", () => DrawerStore.Shared.SetModelShown(second.Provider, false), 1200);
+            await Step($"appear {second.Provider}", () => DrawerStore.Shared.SetModelShown(second.Provider, true), 1200);
         }
         await Step("lift", () =>
         {
@@ -134,7 +134,7 @@ internal sealed partial class DrawerWindow
         Directory.CreateDirectory(directory);
         var pixel = _loopTheme == CharacterTheme.Pixel;
         var style = pixel ? "pixel" : "classic";
-        var order = DrawerStore.Shared.Order.Select(p => _bots.First(b => b.Provider == p).Index).ToList();
+        var order = DrawerStore.Shared.Order.Where(p => p.HasCharacter()).Select(p => _bots.First(b => b.Provider == p).Index).ToList();
         var svgs = Frames(engine);
         var films = new List<(string Name, double Ms, Func<double, Shot> Shot)>();
 

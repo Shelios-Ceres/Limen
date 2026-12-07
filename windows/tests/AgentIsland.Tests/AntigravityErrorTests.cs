@@ -15,7 +15,7 @@ namespace AgentIsland.Tests;
 /// 4) 第 2 类工具/MCP 校验报错（MODEL/GENERIC status: ERROR）零误报；
 /// 5) 第 4 类无报错静默断流（MODEL/GENERIC status: DONE / swarm_wait）零误报；
 /// 6) 4 种清错闭环（USER_INPUT / CHECKPOINT / 新 PLANNER_RESPONSE DONE / NeedsYouCap 20m）+ DB 切回 RUNNING 不残哭脸；
-/// 7) 多对话 1A 共存 + SessionEvents 抖动气泡 + ByModel/ByHost 路由与未安装原生噪声抑制。
+/// 7) 多对话 1A 共存 + SessionEvents 抖动气泡 + Model-First 路由与未安装原生噪声抑制。
 public static class AntigravityErrorTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 3, 1, 0, 0, TimeSpan.Zero);
@@ -32,7 +32,7 @@ public static class AntigravityErrorTests
             ("class 2: MODEL/GENERIC ERROR (tool/MCP validation) produces zero false alarms", Class2GenericToolErrorZeroFalseAlarm),
             ("class 4: silent disconnect on GENERIC DONE / swarm_wait produces zero false alarms", Class4SilentDisconnectZeroFalseAlarm),
             ("error clearing: USER_INPUT, CHECKPOINT, PLANNER_RESPONSE DONE, NeedsYouCap, and DB RUNNING", FourClearingMechanismsAndRunningRecovery),
-            ("multi-session 1A coexistence, SessionEvents error bubble, and ByModel/ByHost routing", MultiSession1ACoexistenceAndByModelRouting),
+            ("multi-session 1A coexistence, SessionEvents error bubble, and Model-First routing", MultiSession1ACoexistenceAndByModelRouting),
         };
         foreach (var (name, test) in tests)
         {
@@ -208,7 +208,7 @@ public static class AntigravityErrorTests
                 L10n.Current = L10n.Language.English;
                 var rows12En = StatusTaskRows.Build(new[] { promoted12 },
                     new Dictionary<string, PhaseReading>(StringComparer.Ordinal) { [promoted12.Id] = AgentPhaseClassifier.Classify(TriggerTool.Antigravity, path, Now)!.Value },
-                    Now, pixel: false, targetCharacter: DisplayProvider.Antigravity, routingMode: PetRoutingMode.ByModel);
+                    Now, pixel: false, targetCharacter: DisplayProvider.Antigravity);
                 Expect(rows12En.Single().Object == "Connection dropped", $"attempt {attempt} IDLE within 60s shows Connection dropped in StatusTaskRows (got '{rows12En.Single().Object}')");
                 var eval12En = RoutedActivity.EvaluateByModel(new[] { promoted12 }, Now, isOffline: false, AgentPhaseClassifier.Classify);
                 Expect(eval12En.Frame.ForCharacter(DisplayProvider.Antigravity).Detail == "Connection dropped",
@@ -216,7 +216,7 @@ public static class AntigravityErrorTests
                 L10n.Current = L10n.Language.SimplifiedChinese;
                 var rows12Zh = StatusTaskRows.Build(new[] { promoted12 },
                     new Dictionary<string, PhaseReading>(StringComparer.Ordinal) { [promoted12.Id] = AgentPhaseClassifier.Classify(TriggerTool.Antigravity, path, Now)!.Value },
-                    Now, pixel: false, targetCharacter: DisplayProvider.Antigravity, routingMode: PetRoutingMode.ByModel);
+                    Now, pixel: false, targetCharacter: DisplayProvider.Antigravity);
                 Expect(rows12Zh.Single().Object == "连接断开", $"attempt {attempt} IDLE within 60s shows 连接断开 (got '{rows12Zh.Single().Object}')");
             }
 
@@ -288,7 +288,7 @@ public static class AntigravityErrorTests
             L10n.Current = L10n.Language.English;
             var earlyRowsEn = StatusTaskRows.Build(new[] { promotedEarly },
                 ActivityMonitor.PhasesOf(new[] { promotedEarly }, Now, monitor.ClassifyPhase),
-                Now, pixel: false, targetCharacter: DisplayProvider.Antigravity, routingMode: PetRoutingMode.ByModel);
+                Now, pixel: false, targetCharacter: DisplayProvider.Antigravity);
             Expect(earlyRowsEn.Single().Object == "Connection dropped",
                 $"attempt 3 IDLE within 60s shows Connection dropped in StatusTaskRows (got '{earlyRowsEn.Single().Object}')");
             var earlyEvalEn = RoutedActivity.EvaluateByModel(new[] { promotedEarly }, Now, isOffline: false, monitor.ClassifyPhase);
@@ -483,7 +483,7 @@ public static class AntigravityErrorTests
                 [sessionB.Id] = AgentPhaseClassifier.Classify(TriggerTool.Antigravity, workingPath, Now)!.Value,
             };
             var rowsAB = StatusTaskRows.Build(new[] { sessionA, sessionB }, phases, Now, pixel: false,
-                targetCharacter: DisplayProvider.Antigravity, routingMode: PetRoutingMode.ByModel);
+                targetCharacter: DisplayProvider.Antigravity);
             Expect(rowsAB[0].Id == sessionA.Id && rowsAB[0].State == StatusTaskState.Error && rowsAB[0].Object == "Service overloaded",
                 $"HoverCard puts failed session A on top with Error state and sanitized reason (state={rowsAB[0].State}, obj={rowsAB[0].Object})");
 
@@ -519,7 +519,7 @@ public static class AntigravityErrorTests
                 [claudeErr.Id] = AgentPhaseClassifier.Classify(TriggerTool.Antigravity, claudePath, Now)!.Value,
             };
             var byModelRows = StatusTaskRows.Build(new[] { claudeErr }, claudePhases, Now, pixel: false,
-                targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+                targetCharacter: DisplayProvider.Claude);
             Expect(byModelRows.Count == 2
                 && byModelRows[0].Kind == StatusRowKind.HostGroupHeader
                 && byModelRows[0].Id == "host:antigravity"
@@ -542,15 +542,9 @@ public static class AntigravityErrorTests
                 TaskRows = byModelRows,
                 Warnings = new[] { "Sign in to Claude Code" },
             };
-            var sanitized = RoutedActivity.SanitizeCardForRouting(noisyClaudeCard, PetRoutingMode.ByModel, nativeDetected: false);
+            var sanitized = RoutedActivity.SanitizeCardForRouting(noisyClaudeCard, nativeDetected: false);
             Expect(sanitized.Warnings.Count == 0 && sanitized.Note.Count == 0 && sanitized.Tokens is null && sanitized.TaskRows.Count == 2,
                 "uninstalled native Claude card suppresses noise while keeping grouped AGY header + error row");
-
-            // ByHost：回 Hagemi 且无 via AGY
-            var byHostRows = StatusTaskRows.Build(new[] { claudeErr }, claudePhases, Now, pixel: false,
-                targetCharacter: DisplayProvider.Antigravity, routingMode: PetRoutingMode.ByHost);
-            Expect(byHostRows.Count == 1 && byHostRows[0].State == StatusTaskState.Error && byHostRows[0].SourceBadge is null,
-                "ByHost returns AGY claude error to Hagemi with no via AGY badge");
             _ = noModelPath;
         }
         finally

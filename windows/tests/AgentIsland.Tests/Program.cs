@@ -251,6 +251,7 @@ public static class Program
                 ("ModelFirstStage2Tests", ModelFirstStage2Tests.RunAll, null),
                 ("ModelFirstStage3Tests", ModelFirstStage3Tests.RunAll, null),
                 ("PetSleepPlanBTests", PetSleepPlanBTests.RunAll, null),
+                ("PhaseA1RegressionTests", PhaseA1RegressionTests.RunAll, null),
             };
             foreach (var (name, run, windowsOnly) in suites)
             {

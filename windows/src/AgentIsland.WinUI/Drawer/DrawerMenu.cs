@@ -24,10 +24,9 @@ internal static class DrawerMenu
     {
         var pixel = Looks.Pixel;
         var dark = Brand.IsDark();
-        var mode = DrawerStore.Shared.PetRoutingMode;
         var mark = pixel ? null : await Brand.MarkAsync(provider, dark);
         var menu = new MenuFlyout();
-        var title = new MenuFlyoutItem { Text = ProviderIdentity.CharacterDisplayName(provider, mode) };
+        var title = new MenuFlyoutItem { Text = ProviderIdentity.ModelDisplayName(provider) };
         title.Click += (_, _) => SettingsWindow.Open(provider);
         if (pixel)
         {
@@ -44,31 +43,21 @@ internal static class DrawerMenu
         menu.Items.Add(new MenuFlyoutSeparator());
         if (LookMenu(provider, pixel, scale) is { } looks) menu.Items.Add(looks);
 
-        // ByModel 下显示模型名并使用独立的模型槽位显隐偏好，严禁把未安装原生宿主的 ProviderVisibilityStore.IsShown 翻 true。
+        // 使用独立的模型槽位显隐偏好，严禁触碰原生宿主的 ProviderVisibilityStore.IsShown。
         var shownMenu = new MenuFlyoutSubItem
         {
-            Text = L10n.Tr(mode == PetRoutingMode.ByModel ? "Shown models" : "Shown agents"),
+            Text = L10n.Tr("Shown models"),
             Icon = MenuHost.Glyph("\uE890"),
         };
         foreach (var (other, on) in DrawerVisibility.Switches(requestedVisibility))
         {
             var item = new ToggleMenuFlyoutItem
             {
-                Text = ProviderIdentity.CharacterDisplayName(other, mode),
+                Text = ProviderIdentity.ModelDisplayName(other),
                 IsChecked = on,
             };
             AutomationProperties.SetAutomationId(item, $"Drawer.Show.{other.RawValue()}");
-            item.Click += (_, _) =>
-            {
-                if (mode == PetRoutingMode.ByModel)
-                {
-                    DrawerStore.Shared.SetModelShown(other, item.IsChecked, ProviderVisibilityStore.Shared.IsCharacterDetected(other));
-                }
-                else
-                {
-                    ProviderVisibilityStore.Shared.SetShown(other, item.IsChecked);
-                }
-            };
+            item.Click += (_, _) => DrawerStore.Shared.SetModelShown(other, item.IsChecked);
             shownMenu.Items.Add(item);
         }
         menu.Items.Add(shownMenu);

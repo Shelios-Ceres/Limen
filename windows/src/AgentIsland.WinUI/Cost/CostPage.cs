@@ -51,6 +51,7 @@ internal sealed partial class CostPage : IDisposable
     private readonly Action _showAgents;
     private Period _period;
     private bool _pending;
+    private DateTime _renderedDate = DateTimeOffset.Now.ToLocalTime().Date;
 
     /// visible says whether the page is on screen: only then do its numbers
     /// move (M17) and follow a new scan. showAgents turns to the Agents page.
@@ -75,6 +76,14 @@ internal sealed partial class CostPage : IDisposable
         _clock.Tick += (_, _) =>
         {
             if (!Live()) return;
+            var today = DateTimeOffset.Now.ToLocalTime().Date;
+            if (today != _renderedDate)
+            {
+                _renderedDate = today;
+                Recount();
+                CostStore.Shared.Refresh();
+                return;
+            }
             var text = Scanned();
             if (text != _scanned.Text) _scanned.Text = text;
         };
@@ -132,6 +141,12 @@ internal sealed partial class CostPage : IDisposable
 
         /// What the agent calls its models.
         public Func<string, string> NameOf { get; init; } = model => model;
+
+        /// Cold-start disk cache fallback before the first live scan finishes (tokens only; no dollars).
+        public bool CachedOnly { get; init; }
+
+        /// Live scan predates the current local day (Today) or local month (This month).
+        public bool Stale { get; init; }
     }
 
     /// The period tabs, and under them the period's dates beside the scan
@@ -226,23 +241,47 @@ internal sealed partial class CostPage : IDisposable
         _columns.Clear();
         _scanned.Text = Scanned();
 
+        var localNow = DateTimeOffset.Now.ToLocalTime();
+        _renderedDate = localNow.Date;
         // Six mutually exclusive model-family buckets in the drawer's order.
         // Any model with recorded cross-host history is included even when its native host is uninstalled.
         var shown = DrawerStore.Shared.Order.Where(p => p.HasCharacter() && ShouldShowModelCard(p)).ToList();
         var counted = shown.Where(HasLog).ToList();
         var slices = counted.Select(ModelSlice).ToList();
-        var fallbackStamps = (shown.Count > 0 ? (IEnumerable<DisplayProvider>)shown : CostStore.ModelFamilies)
+        var probeSet = shown.Count > 0 ? (IEnumerable<DisplayProvider>)shown : CostStore.ModelFamilies;
+        var fallbackStamps = probeSet
             .Select(p => CostStore.Shared.SummaryForModel(p).AsOf)
-            .Where(asOf => asOf is not null)
+            .Where(asOf => asOf is not null && IsFreshForPeriod(asOf.Value, _period, localNow))
             .Select(asOf => asOf!.Value)
             .ToList();
-        UpdatePeriodCaption(slices, fallbackStamps);
-        var page = new List<UIElement> { Totals(slices, anyModelScanned: fallbackStamps.Count > 0) };
+        var anyStaleLiveScan = probeSet
+            .Select(p => CostStore.Shared.SummaryForModel(p).AsOf)
+            .Any(asOf => asOf is not null && !IsFreshForPeriod(asOf.Value, _period, localNow));
+        UpdatePeriodCaption(slices, fallbackStamps, anyStaleLiveScan);
+        var page = new List<UIElement> { Totals(slices, anyFreshLiveScan: fallbackStamps.Count > 0, anyStaleLiveScan: anyStaleLiveScan) };
         var cards = shown.Select(provider => counted.Contains(provider)
             ? AgentCard(slices.First(slice => slice.Provider == provider))
             : NoLogCard(provider, _showAgents)).ToList();
         page.Add(Columns(cards, 2, TwoColumns, new Thickness(0, 8, 0, 0)));
         return page;
+    }
+
+    private static bool IsFreshForPeriod(DateTimeOffset asOf, Period period, DateTimeOffset localNow)
+    {
+        var local = asOf.ToLocalTime();
+        return period switch
+        {
+            Period.Today => local.Date == localNow.Date,
+            Period.Month => local.Year == localNow.Year && local.Month == localNow.Month,
+            _ => true,
+        };
+    }
+
+    private static bool HasFreshCachedTokens(TokenTotals cached, DateTimeOffset localNow)
+    {
+        var local = cached.AsOf.ToLocalTime();
+        return (local.Date == localNow.Date && (cached.Today > 0 || cached.TodayBillable > 0))
+            || (local.Year == localNow.Year && local.Month == localNow.Month && (cached.Month > 0 || cached.MonthBillable > 0));
     }
 
     private static bool ShouldShowModelCard(DisplayProvider provider)
@@ -255,7 +294,10 @@ internal sealed partial class CostPage : IDisposable
     private static bool HasModelUsage(DisplayProvider provider)
     {
         var summary = CostStore.Shared.SummaryForModel(provider);
-        return summary.DailyHistory.Count > 0 || summary.MonthTokens > 0 || summary.TodayTokens > 0;
+        if (summary.DailyHistory.Count > 0 || summary.MonthTokens > 0 || summary.TodayTokens > 0) return true;
+        return summary.AsOf is null
+            && CostStore.Shared.TotalsForModel(provider) is { } cached
+            && HasFreshCachedTokens(cached, DateTimeOffset.Now.ToLocalTime());
     }
 
     private static string Scanned() => CostStore.Shared.LastModelUpdated is { } updated
@@ -288,7 +330,7 @@ internal sealed partial class CostPage : IDisposable
         return grid;
     }
 
-    private void UpdatePeriodCaption(IReadOnlyList<Slice> slices, IReadOnlyList<DateTimeOffset> fallbackStamps)
+    private void UpdatePeriodCaption(IReadOnlyList<Slice> slices, IReadOnlyList<DateTimeOffset> fallbackStamps, bool anyStaleLiveScan)
     {
         var period = _period switch
         {
@@ -300,7 +342,9 @@ internal sealed partial class CostPage : IDisposable
         if (stamps.Count == 0 && fallbackStamps.Count > 0) stamps = fallbackStamps.ToList();
         var ranges = stamps.Select(stamp => TokenDisplayText.PeriodRange(period, stamp)).Distinct().ToList();
         var dates = L10n.TrFormat("{0} · Local time zone: {1}",
-            ranges.Count == 0 ? L10n.Tr("Not scanned yet") : string.Join(" / ", ranges),
+            ranges.Count == 0
+                ? L10n.Tr(anyStaleLiveScan ? "Awaiting sync" : "Not scanned yet")
+                : string.Join(" / ", ranges),
             TokenDisplayText.TimeZoneLabel(stamps.Count == 0 ? DateTimeOffset.Now : stamps.Max()));
         _periodRange.Child = Drawer.PhraseFlow.Of(
             dates.Split(" · ").Select(part => (FrameworkElement)Drawer.PhraseFlow.Words(Drawer.PhraseFlow.SplitWords(part).Select(Dated))).ToList(),
@@ -368,7 +412,53 @@ internal sealed partial class CostPage : IDisposable
         var summary = Summary(provider);
         var dollars = ProvidesDollars(provider);
         var billableMode = TokenCountModeStore.Shared.Mode == TokenCountMode.Billable;
-        var today = (summary.AsOf ?? DateTimeOffset.Now).ToLocalTime().Date;
+        var localNow = DateTimeOffset.Now.ToLocalTime();
+
+        // 冷启动首扫前（summary.AsOf is null）：回退读取磁盘缓存的 TokenTotals，与悬浮卡保持同口径；
+        // 磁盘缓存只含 Token 不含美元，金额保持 "—" 绝不伪造 $0.00。
+        if (summary.AsOf is not { } asOf)
+        {
+            if (CostStore.Shared.TotalsForModel(provider) is { } cached)
+            {
+                var cachedLocal = cached.AsOf.ToLocalTime();
+                if (_period == Period.Today && cachedLocal.Date == localNow.Date)
+                {
+                    return new Slice(provider, dollars, 0, cached.Today, cached.TodayBillable,
+                        Array.Empty<(string, double)>(), Array.Empty<ModelSpend>(), cached.AsOf)
+                    {
+                        CachedOnly = true,
+                        NameOf = summary.NameOf,
+                    };
+                }
+                if (_period == Period.Month && cachedLocal.Year == localNow.Year && cachedLocal.Month == localNow.Month)
+                {
+                    return new Slice(provider, dollars, 0, cached.Month, cached.MonthBillable,
+                        Array.Empty<(string, double)>(), Array.Empty<ModelSpend>(), cached.AsOf)
+                    {
+                        CachedOnly = true,
+                        NameOf = summary.NameOf,
+                    };
+                }
+            }
+            return new Slice(provider, dollars, 0, 0, 0,
+                Array.Empty<(string, double)>(), Array.Empty<ModelSpend>(), null)
+            {
+                NameOf = summary.NameOf,
+            };
+        }
+
+        // 内存已扫但跨日 / 跨月过期：置为过期空态，不把昨日当今日、不把上月当本月。
+        if (!IsFreshForPeriod(asOf, _period, localNow))
+        {
+            return new Slice(provider, dollars, 0, 0, 0,
+                Array.Empty<(string, double)>(), Array.Empty<ModelSpend>(), null)
+            {
+                Stale = true,
+                NameOf = summary.NameOf,
+            };
+        }
+
+        var today = localNow.Date;
         double DayTokens(DailyTokenBucket day) => billableMode ? day.BillableTokens : day.Tokens;
         double DayValue(DailyTokenBucket day) => dollars ? day.Dollars : DayTokens(day);
         // In the app's language, not Windows' region: an English page on a
@@ -392,12 +482,12 @@ internal sealed partial class CostPage : IDisposable
                 var spent = cumulative.Select((total, h) => ($"{h}:00", total - (h > 0 ? cumulative[h - 1] : 0))).ToList();
                 var used = (billableMode ? summary.TodayHourlyBillableTokens : summary.TodayHourlyTokens).Select((tokens, h) => ($"{h}:00", (double)tokens)).ToList();
                 slice = new Slice(provider, dollars, summary.TodayDollars, summary.TodayTokens, summary.TodayBillableTokens,
-                    dollars ? spent : used, summary.TodayModels, summary.AsOf) { TokenBars = used };
+                    dollars ? spent : used, summary.TodayModels, asOf) { TokenBars = used };
                 break;
             case Period.Week:
                 var week = summary.LastSevenDays;
                 slice = new Slice(provider, dollars, week.Dollars, week.DailyTokens.Sum(d => d.Tokens), week.DailyTokens.Sum(d => d.BillableTokens),
-                    week.DailyTokens.Select(d => (Label(d.DayStart.DateTime), DayValue(d))).ToList(), week.ByModel, summary.AsOf)
+                    week.DailyTokens.Select(d => (Label(d.DayStart.DateTime), DayValue(d))).ToList(), week.ByModel, asOf)
                 {
                     TokenBars = week.DailyTokens.Select(d => (Label(d.DayStart.DateTime), DayTokens(d))).ToList(),
                 };
@@ -405,7 +495,7 @@ internal sealed partial class CostPage : IDisposable
             default:
                 var first = new DateTime(today.Year, today.Month, 1);
                 slice = new Slice(provider, dollars, summary.MonthDollars, summary.MonthTokens, summary.MonthBillableTokens,
-                    Days(first, DayValue), summary.MonthModels, summary.AsOf) { TokenBars = Days(first, DayTokens) };
+                    Days(first, DayValue), summary.MonthModels, asOf) { TokenBars = Days(first, DayTokens) };
                 break;
         }
         return slice with
@@ -486,13 +576,14 @@ internal sealed partial class CostPage : IDisposable
         return new StackPanel { Children = { line, Caption(Split(model), "TextFillColorTertiaryBrush") } };
     }
 
-    private UIElement Totals(IReadOnlyList<Slice> slices, bool anyModelScanned)
+    private UIElement Totals(IReadOnlyList<Slice> slices, bool anyFreshLiveScan, bool anyStaleLiveScan)
     {
         var billable = TokenCountModeStore.Shared.Mode == TokenCountMode.Billable;
-        var spend = slices.Where(s => s.Dollars).Sum(s => s.Spend);
+        var spend = slices.Where(s => s.Dollars && !s.CachedOnly).Sum(s => s.Spend);
         var tokens = slices.Sum(s => billable ? s.Billable : s.Tokens);
         var busiest = slices.OrderByDescending(s => billable ? s.Billable : s.Tokens).FirstOrDefault();
-        var scanned = slices.Any(s => s.AsOf is not null) || anyModelScanned;
+        var hasLiveSpend = slices.Any(s => s.AsOf is not null && !s.CachedOnly) || anyFreshLiveScan;
+        var hasTokens = hasLiveSpend || slices.Any(s => s.CachedOnly);
         var tokensFormat = L10n.Tr("{0} tokens");
         var stats = new List<FrameworkElement>();
         void Stat(string label, string value, string caption, DisplayProvider? face = null,
@@ -523,20 +614,20 @@ internal sealed partial class CostPage : IDisposable
             stats.Add(card);
         }
         // 完全没有价格的模型不进合计金额：按模型名去重，数一数有几个。
-        var priced = slices.Where(s => s.Dollars).SelectMany(s => s.PeriodModels).ToList();
+        var priced = slices.Where(s => s.Dollars && !s.CachedOnly).SelectMany(s => s.PeriodModels).ToList();
         var unpriced = priced.Where(model => model.Unpriced).Select(model => model.Model).Distinct().Count();
         var noPriceAtAll = priced.Count > 0 && ModelSpend.PricedDollars(priced) is null;
-        Stat(L10n.Tr("Estimated cost"), !scanned ? "—" : noPriceAtAll ? L10n.Tr("Unpriced") : Formatting.Money(spend), unpriced > 0
+        Stat(L10n.Tr("Estimated cost"), !hasLiveSpend ? "—" : noPriceAtAll ? L10n.Tr("Unpriced") : Formatting.Money(spend), unpriced > 0
             ? L10n.TrFormat(unpriced == 1 ? "{0} model unpriced, not in the total" : "{0} models unpriced, not in the total", unpriced)
             : L10n.Tr("At API list prices"),
-            count: scanned && !noPriceAtAll ? ("cost", spend, Formatting.Money) : null);
-        Stat(L10n.Tr("Tokens"), scanned ? Formatting.CompactTokens(tokens) : "—",
+            count: hasLiveSpend && !noPriceAtAll ? ("cost", spend, Formatting.Money) : null);
+        Stat(L10n.Tr("Tokens"), hasTokens ? Formatting.CompactTokens(tokens) : "—",
             TokenDisplayText.ModeLabel(TokenCountModeStore.Shared.Mode),
-            count: scanned ? ("tokens", tokens, CountedTokens) : null);
-        var active = busiest is { } top && (billable ? top.Billable : top.Tokens) > 0;
+            count: hasTokens ? ("tokens", tokens, CountedTokens) : null);
+        var active = hasTokens && busiest is { } top && (billable ? top.Billable : top.Tokens) > 0;
         Stat(L10n.Tr("Busiest model"),
             active ? ProviderIdentity.ModelDisplayName(busiest!.Provider) : "—",
-            active ? L10n.TrFormat("{0} tokens", Tokens(busiest!)) : L10n.Tr(scanned ? "No activity yet" : "Not scanned yet"),
+            active ? L10n.TrFormat("{0} tokens", Tokens(busiest!)) : L10n.Tr(hasLiveSpend ? "No activity yet" : anyStaleLiveScan ? "Awaiting sync" : "Not scanned yet"),
             active ? busiest!.Provider : null,
             captionCount: active ? ($"busiest-{busiest!.Provider}", billable ? busiest!.Billable : busiest!.Tokens, v => string.Format(tokensFormat, CountedTokens(v))) : null);
         return Columns(stats, 3, ThreeTotals);
@@ -545,17 +636,20 @@ internal sealed partial class CostPage : IDisposable
     private FrameworkElement AgentCard(Slice slice)
     {
         var panel = new StackPanel { Spacing = 10 };
-        var allUnpriced = AllUnpriced(slice);
-        var heroText = HeroNumber(slice.AsOf is null ? "—" : allUnpriced ? L10n.Tr("Unpriced") : slice.Dollars ? Formatting.Money(slice.Spend) : Tokens(slice));
+        var hasLive = slice.AsOf is not null && !slice.CachedOnly;
+        var hasTokens = slice.AsOf is not null;
+        var allUnpriced = hasLive && AllUnpriced(slice);
+        var heroText = HeroNumber(!hasLive ? "—" : allUnpriced ? L10n.Tr("Unpriced") : slice.Dollars ? Formatting.Money(slice.Spend) : Tokens(slice));
         var sliceTokens = TokenCountModeStore.Shared.Mode == TokenCountMode.Billable ? slice.Billable : slice.Tokens;
-        if (slice.AsOf is not null && !allUnpriced)
+        if (hasLive && !allUnpriced)
         {
             if (slice.Dollars) Counted(heroText, $"{slice.Provider}-spend", slice.Spend, Formatting.Money);
             else Counted(heroText, $"{slice.Provider}-tokens", sliceTokens, CountedTokens);
         }
-        var captionText = HeroCaption(slice.AsOf is null ? L10n.Tr("Not scanned yet")
-            : L10n.TrFormat("{0} tokens", Tokens(slice)));
-        if (slice.AsOf is not null && slice.Dollars)
+        var captionText = HeroCaption(hasTokens
+            ? L10n.TrFormat("{0} tokens", Tokens(slice))
+            : L10n.Tr(slice.Stale ? "Awaiting sync" : "Not scanned yet"));
+        if (hasTokens && slice.Dollars)
         {
             var tokensFormat = L10n.Tr("{0} tokens");
             Counted(captionText, $"{slice.Provider}-tokens", sliceTokens, v => string.Format(tokensFormat, CountedTokens(v)));
@@ -566,7 +660,7 @@ internal sealed partial class CostPage : IDisposable
         var accent = Looks.Pixel
             ? PixelTokens.Agent(slice.Provider, Brand.IsDark())
             : Brand.Rgb(Brand.Readable(DrawerLooks.ClassicSwatch(slice.Provider), Brand.IsDark()));
-        if (slice.AsOf is not null && slice.Bars.Count > 0)
+        if (hasLive && slice.Bars.Count > 0)
         {
             var chart = Looks.Pixel ? PixelChart(slice, accent) : Chart(slice, accent);
             // Tokens where the other cards chart spend: the caption says so.
@@ -587,7 +681,7 @@ internal sealed partial class CostPage : IDisposable
         }
 
         // 这段时间全部模型的四类 token，加在一起。
-        if (slice.AsOf is not null && slice.PeriodModels.Count > 0)
+        if (hasLive && slice.PeriodModels.Count > 0)
         {
             panel.Children.Add(Caption(Split(ModelSpend.Total(slice.PeriodModels)), "TextFillColorSecondaryBrush"));
         }
@@ -601,7 +695,7 @@ internal sealed partial class CostPage : IDisposable
             foreach (var model in models) list.Children.Add(ModelRow(slice, model, billable));
             panel.Children.Add(list);
         }
-        else if (slice.AsOf is not null && slice.Tokens == 0)
+        else if (hasLive && slice.Tokens == 0)
         {
             panel.Children.Add(new TextBlock { Text = L10n.Tr("No sessions in this period"), Foreground = Res<Brush>("TextFillColorTertiaryBrush") });
         }

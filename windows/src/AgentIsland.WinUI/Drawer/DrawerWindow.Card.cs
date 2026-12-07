@@ -64,57 +64,45 @@ internal sealed partial class DrawerWindow
     /// 卡上显示的：任务列表、多源紧凑额度、警告和 token。应用不在时头部右侧写它为什么不在。
     private StatusCard CardFor(Bot bot, CharacterTheme theme)
     {
-        var mode = DrawerStore.Shared.PetRoutingMode;
         var card = StatusCards.For(bot.Provider, bot.Phase, bot.Detail, bot.Running) with
         {
-            Name = ProviderIdentity.CharacterDisplayName(bot.Provider, mode),
-            TaskRows = TasksFor(bot, theme, mode),
-            Quota = StatusTaskRows.Quota(bot.Provider, mode),
+            Name = ProviderIdentity.ModelDisplayName(bot.Provider),
+            TaskRows = TasksFor(bot, theme),
+            Quota = StatusTaskRows.Quota(bot.Provider),
             Loading = !ActivityMonitor.Shared.HasScanned,
             Warnings = AgentReports.Warnings(bot.Provider),
             Away = bot.Rest is { } rest ? RestDetail(rest, bot.Provider, _presence) : null,
         };
         return RoutedActivity.SanitizeCardForRouting(
-            card, mode, ProviderVisibilityStore.Shared.IsCharacterDetected(bot.Provider));
+            card, ProviderVisibilityStore.Shared.IsDetected(bot.Provider.Character()));
     }
 
     /// 这个角色名下各会话的任务列表。角色自己的头号会话用角色正在演的 phase，好和动画说的一致。
-    /// Grok 的角色演的可能是 Cursor 的 phase（SharedSubscription.Pick），那时不挂到 Grok 的会话上。
-    private IReadOnlyList<StatusTaskRow> TasksFor(Bot bot, CharacterTheme theme, PetRoutingMode mode)
+    private IReadOnlyList<StatusTaskRow> TasksFor(Bot bot, CharacterTheme theme)
     {
         var monitor = ActivityMonitor.Shared;
-        var sessions = monitor.Sessions.Where(s => ModelFamilyRouter.Route(s.Tool, s.Model, mode) == bot.Provider);
+        var sessions = monitor.Sessions.Where(s => ModelFamilyRouter.Route(s.Tool, s.Model) == bot.Provider);
         var phases = new Dictionary<string, PhaseReading>(monitor.Phases, StringComparer.Ordinal);
-        if (mode == PetRoutingMode.ByModel)
+        if (bot.Rest is null && bot.Phase != AgentPhase.Idle
+            && _activity.ForCharacter(bot.Provider).Phase == bot.Phase
+            && _leadSessions.TryGetValue(bot.Provider, out var leadId))
         {
-            if (bot.Rest is null && bot.Phase != AgentPhase.Idle
-                && _activity.ForCharacter(bot.Provider).Phase == bot.Phase
-                && _leadSessions.TryGetValue(bot.Provider, out var leadId))
-            {
-                phases[leadId] = new PhaseReading(bot.Phase, bot.Detail, null);
-            }
-        }
-        else if (bot.Rest is null && bot.Phase != AgentPhase.Idle
-            && _activity.ForProvider(bot.Tool.ToDisplayProvider()).Phase == bot.Phase
-            && monitor.ThreadFor(bot.Tool) is { } thread)
-        {
-            phases[bot.Tool.RawValue() + ":" + thread.SessionId] = new PhaseReading(bot.Phase, bot.Detail, null);
+            phases[leadId] = new PhaseReading(bot.Phase, bot.Detail, null);
         }
         return StatusTaskRows.Build(
             sessions, phases, DateTimeOffset.UtcNow, theme == CharacterTheme.Pixel,
-            SessionMetricsStore.Shared.Snapshot(), bot.Provider, mode);
+            SessionMetricsStore.Shared.Snapshot(), bot.Provider);
     }
 
     /// 全员卡的面板：智能选取当前钉住额度池（优先有活跃会话且有有效池的模型，否则取首个已就绪有效池），
     /// 底部一行是所有检测到的角色（含收起、隐藏的）的 token 合计（D2）。
     private HoverCardPanel PanelFor(IReadOnlyList<Bot> bots, IReadOnlyList<(StatusCard Card, uint Swatch)> sections)
     {
-        var mode = DrawerStore.Shared.PetRoutingMode;
         var candidates = bots.Zip(sections, (bot, section) => (
             section.Card.Provider,
             HasActiveSession: section.Card.TaskRows.Count > 0 || bot.Running > 0 || bot.Phase != AgentPhase.Idle,
             section.Card.Quota));
-        var picked = StatusTaskRows.PickPinnedPanelQuota(candidates, mode);
+        var picked = StatusTaskRows.PickPinnedPanelQuota(candidates);
         // Pass the six mutually exclusive model-family buckets individually so Cursor is never
         // double-counted AND StatusTaskRows.Total still filters stale per-bucket AsOf dates independently.
         var total = StatusTaskRows.Total(

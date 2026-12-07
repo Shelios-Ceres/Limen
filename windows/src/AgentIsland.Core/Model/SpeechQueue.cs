@@ -133,10 +133,9 @@ public sealed class SpeechRoutingGuard
     /// enforcing global event-key deduplication across characters.
     public bool TryEnqueue(
         SessionEvent item,
-        PetRoutingMode mode,
         Func<DisplayProvider, SpeechQueue?> queueOf)
     {
-        var character = ModelFamilyRouter.Route(item.Tool, item.Model, mode);
+        var character = ModelFamilyRouter.Route(item.Tool, item.Model);
         if (queueOf(character) is not { } queue) return false;
         if (!TryClaim(item.Key)) return false;
         return queue.Add(item);

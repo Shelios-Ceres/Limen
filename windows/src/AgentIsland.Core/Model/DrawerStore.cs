@@ -30,6 +30,7 @@ public sealed class DrawerStore : INotifyPropertyChanged
     private const string HiddenKey = "AgentIsland.drawer.hidden";
     private const string ModelPinnedKey = "AgentIsland.drawer.modelPinned";
     private const string ModelHiddenKey = "AgentIsland.drawer.modelHidden";
+    internal const string ModelVisibilityMigratedKey = "AgentIsland.drawer.modelVisibilityMigrated.v1";
     internal const string ModelVisibilityProperty = "ModelVisibility";
     private const string LookKeyPrefix = "AgentIsland.drawer.look.";
     private const string FrameRateKey = "AgentIsland.drawer.fps";
@@ -60,6 +61,7 @@ public sealed class DrawerStore : INotifyPropertyChanged
         _hidden = new HashSet<string>(Preferences.Get<List<string>?>(HiddenKey) ?? new List<string>());
         _modelPinned = new HashSet<string>(Preferences.Get<List<string>?>(ModelPinnedKey) ?? new List<string>());
         _modelHidden = new HashSet<string>(Preferences.Get<List<string>?>(ModelHiddenKey) ?? new List<string>());
+        MigrateLegacyModelVisibilityIfNeeded();
     }
 
     public DrawerSide Side
@@ -112,20 +114,18 @@ public sealed class DrawerStore : INotifyPropertyChanged
 
     public void SetShown(DisplayProvider provider, bool shown)
     {
-        var raw = provider.Character().RawValue();
+        var raw = (OperatingSystem.IsMacOS() ? provider.Character() : provider).RawValue();
         lock (_visibilityGate)
         {
             if (shown)
             {
                 _hidden.Remove(raw);
                 _shown.Add(raw);
-                if (_modelHidden.Remove(raw)) Preferences.Set(ModelHiddenKey, _modelHidden.OrderBy(v => v).ToList());
             }
             else
             {
                 _shown.Remove(raw);
                 _hidden.Add(raw);
-                if (_modelPinned.Remove(raw)) Preferences.Set(ModelPinnedKey, _modelPinned.OrderBy(v => v).ToList());
             }
             Preferences.Set(ShownKey, _shown.OrderBy(v => v).ToList());
             Preferences.Set(HiddenKey, _hidden.OrderBy(v => v).ToList());
@@ -133,78 +133,76 @@ public sealed class DrawerStore : INotifyPropertyChanged
         Raise(nameof(IsShown));
     }
 
-    /// 用户在 ByModel 模式下手动固定显示的模型槽位（独立于原生宿主探针闸门）。
+    /// 用户手动固定显示的模型槽位（严格独立于原生宿主探针与数据源启停）。
     public bool IsModelPinned(DisplayProvider provider)
     {
         lock (_visibilityGate) return _modelPinned.Contains(provider.Character().RawValue());
     }
 
-    /// 用户在 ByModel 模式下手动隐藏的模型槽位（含原生隐藏）。
+    /// 用户手动隐藏的模型槽位（严格独立于宿主数据源 _hidden）。
     public bool IsModelHidden(DisplayProvider provider)
     {
         var raw = provider.Character().RawValue();
-        lock (_visibilityGate) return _modelHidden.Contains(raw) || _hidden.Contains(raw);
+        lock (_visibilityGate) return _modelHidden.Contains(raw);
     }
 
-    /// ByModel 模式下在抽屉右键菜单切换模型显隐：
-    /// - 当原生宿主未安装（nativeDetected == false）时，仅更新独立的 modelPinned / modelHidden，
-    ///   绝不把未安装宿主写入 _shown，确保 ProviderVisibilityStore.IsShown 恒为 false、0 触发探针；
-    /// - 当原生宿主已安装时，同步更新原生 _shown / _hidden 与模型显隐偏好。
-    public void SetModelShown(DisplayProvider provider, bool shown, bool nativeDetected)
+    /// 切换模型宠物在抽屉中的显隐：
+    /// 仅操作 _modelPinned / _modelHidden 并触发 ModelVisibilityProperty，
+    /// 绝不触碰原生宿主 _shown / _hidden，也不触发 IsShown，确保宿主探针与跨宿主额度供池完全解耦。
+    public void SetModelShown(DisplayProvider provider, bool shown)
     {
         var raw = provider.Character().RawValue();
-        var nativeChanged = false;
         lock (_visibilityGate)
         {
-            if (!nativeDetected)
+            if (shown)
             {
-                // 未安装原生宿主绝不能留在 _shown：无论隐藏还是固定，先清除历史可能残留的脏 _shown，
-                // 防止同时残留 _shown + _hidden 时移除 _hidden 反向把 ProviderVisibilityStore.IsShown 翻为 true。
-                if (_shown.Remove(raw))
-                {
-                    Preferences.Set(ShownKey, _shown.OrderBy(v => v).ToList());
-                    nativeChanged = true;
-                }
-                if (shown)
-                {
-                    _modelHidden.Remove(raw);
-                    _modelPinned.Add(raw);
-                    // 清除历史可能残留的原生隐藏标记，但绝不加入 _shown（未安装宿主 IsShown 恒为 false）。
-                    if (_hidden.Remove(raw)) Preferences.Set(HiddenKey, _hidden.OrderBy(v => v).ToList());
-                }
-                else
-                {
-                    _modelPinned.Remove(raw);
-                    _modelHidden.Add(raw);
-                }
-                Preferences.Set(ModelPinnedKey, _modelPinned.OrderBy(v => v).ToList());
-                Preferences.Set(ModelHiddenKey, _modelHidden.OrderBy(v => v).ToList());
+                _modelHidden.Remove(raw);
+                _modelPinned.Add(raw);
             }
             else
             {
-                if (shown)
-                {
-                    _modelHidden.Remove(raw);
-                    _modelPinned.Remove(raw);
-                    _hidden.Remove(raw);
-                    _shown.Add(raw);
-                }
-                else
-                {
-                    _modelPinned.Remove(raw);
-                    _modelHidden.Add(raw);
-                    _shown.Remove(raw);
-                    _hidden.Add(raw);
-                }
-                Preferences.Set(ModelPinnedKey, _modelPinned.OrderBy(v => v).ToList());
-                Preferences.Set(ModelHiddenKey, _modelHidden.OrderBy(v => v).ToList());
-                Preferences.Set(ShownKey, _shown.OrderBy(v => v).ToList());
-                Preferences.Set(HiddenKey, _hidden.OrderBy(v => v).ToList());
-                nativeChanged = true;
+                _modelPinned.Remove(raw);
+                _modelHidden.Add(raw);
             }
+            Preferences.Set(ModelPinnedKey, _modelPinned.OrderBy(v => v).ToList());
+            Preferences.Set(ModelHiddenKey, _modelHidden.OrderBy(v => v).ToList());
         }
-        if (nativeChanged) Raise(nameof(IsShown));
         Raise(ModelVisibilityProperty);
+    }
+
+    /// Windows 端一次性幂等平滑迁移：将历史上混写在 _shown / _hidden 的模型抽屉显隐偏好迁入
+    /// 独立的 _modelPinned / _modelHidden，并清空旧 _shown / _hidden，避免已装宿主被隐藏宠物连带断供
+    /// 或未装宿主因历史 _shown 触发探针。macOS 仍使用原生 _shown / _hidden，跳过迁移。
+    private void MigrateLegacyModelVisibilityIfNeeded()
+    {
+        if (OperatingSystem.IsMacOS() || Preferences.Get<bool>(ModelVisibilityMigratedKey)) return;
+        if (_hidden.Count > 0 || _shown.Count > 0)
+        {
+            foreach (var raw in _hidden)
+            {
+                if (DisplayProviders.Parse(raw) is { } p && p.HasCharacter())
+                {
+                    var key = p.RawValue();
+                    _modelHidden.Add(key);
+                    _modelPinned.Remove(key);
+                }
+            }
+            foreach (var raw in _shown)
+            {
+                if (DisplayProviders.Parse(raw) is { } p && p.HasCharacter())
+                {
+                    var key = p.RawValue();
+                    if (!_modelHidden.Contains(key)) _modelPinned.Add(key);
+                }
+            }
+            _shown.Clear();
+            _hidden.Clear();
+            Preferences.Set(ModelHiddenKey, _modelHidden.OrderBy(v => v).ToList());
+            Preferences.Set(ModelPinnedKey, _modelPinned.OrderBy(v => v).ToList());
+            Preferences.Set(ShownKey, _shown.OrderBy(v => v).ToList());
+            Preferences.Set(HiddenKey, _hidden.OrderBy(v => v).ToList());
+        }
+        Preferences.Set(ModelVisibilityMigratedKey, true);
     }
 
     internal void ReloadVisibilityFromPreferencesForTests()
@@ -215,6 +213,7 @@ public sealed class DrawerStore : INotifyPropertyChanged
             _hidden = new HashSet<string>(Preferences.Get<List<string>?>(HiddenKey) ?? new List<string>());
             _modelPinned = new HashSet<string>(Preferences.Get<List<string>?>(ModelPinnedKey) ?? new List<string>());
             _modelHidden = new HashSet<string>(Preferences.Get<List<string>?>(ModelHiddenKey) ?? new List<string>());
+            MigrateLegacyModelVisibilityIfNeeded();
         }
     }
 
@@ -277,18 +276,6 @@ public sealed class DrawerStore : INotifyPropertyChanged
             if (Theme == value) return;
             Preferences.Set(ThemeKey, value.ToString());
             Raise(nameof(Theme));
-        }
-    }
-
-    /// Whether sessions drive characters by the active model family (default) or by host app.
-    public PetRoutingMode PetRoutingMode
-    {
-        get => PetRouting.Parse(Preferences.Get<string?>(PetRouting.PreferenceKey));
-        set
-        {
-            if (PetRoutingMode == value) return;
-            Preferences.Set(PetRouting.PreferenceKey, value.RawValue());
-            Raise(nameof(PetRoutingMode));
         }
     }
 

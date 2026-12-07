@@ -64,10 +64,9 @@ internal sealed partial class DrawerWindow
         // 先同步刷新布局确保目标路由宠物的 bot.Visible 已置 true，再判定 MaySpeak。
         if (RosterNeedsRelayout()) Layout();
         var now = _clock.Elapsed.TotalSeconds;
-        var mode = DrawerStore.Shared.PetRoutingMode;
         foreach (var item in events)
         {
-            var character = ModelFamilyRouter.Route(item.Tool, item.Model, mode);
+            var character = ModelFamilyRouter.Route(item.Tool, item.Model);
             DebugTrace.Write($"session event {item.Kind} {item.Key} \"{item.Title}\" -> {character}");
             if (_bots.FirstOrDefault(b => b.Provider == character) is not { } bot || !MaySpeak(bot, now)) continue;
             if (!_speechGuard.TryClaim(item.Key)) continue;
@@ -81,11 +80,10 @@ internal sealed partial class DrawerWindow
     /// character) and pops the next bubble once a bot is free.
     private void PumpSpeech(double now)
     {
-        var mode = DrawerStore.Shared.PetRoutingMode;
         var waiting = ActivityMonitor.Shared.Waiting;
         var allWaiting = waiting.Select(item => item.Key).ToHashSet(StringComparer.Ordinal);
         _speechGuard.Prune(allWaiting);
-        var byCharacter = RoutedActivity.WaitingKeysByCharacter(waiting, mode);
+        var byCharacter = RoutedActivity.WaitingKeysByCharacter(waiting);
         foreach (var bot in _bots)
         {
             bot.Speech.Rules = _theme == CharacterTheme.Pixel ? SpeechRules.Pixel : SpeechRules.Classic;

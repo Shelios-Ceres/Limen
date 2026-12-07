@@ -48,9 +48,9 @@ internal sealed class ModelSection : IDisposable
         _shown = Toggle(false, on =>
         {
             if (_updating || _disposed) return;
-            // Probe-isolation invariant: never call ProviderVisibilityStore.SetShown directly
-            // for models whose native host is not installed.
-            DrawerStore.Shared.SetModelShown(_provider, on, ProviderVisibilityStore.Shared.IsCharacterDetected(_provider));
+            // Probe-isolation invariant: strictly toggle model drawer slot visibility
+            // without touching ProviderVisibilityStore host probes or cross-host quota pools.
+            DrawerStore.Shared.SetModelShown(_provider, on);
         });
         _shown.OnContent = L10n.Tr("Shown");
         _shown.OffContent = L10n.Tr("Hidden");
@@ -205,7 +205,7 @@ internal sealed class ModelSection : IDisposable
         if (_markLook != PickedLook()) _ = LoadMarkAsync();
         _look?.Sync();
 
-        var quota = StatusTaskRows.Quota(_provider, PetRoutingMode.ByModel);
+        var quota = StatusTaskRows.Quota(_provider);
         if (quota is { Sources.Count: > 0 })
         {
             _quota.Visibility = Visibility.Visible;
@@ -216,12 +216,9 @@ internal sealed class ModelSection : IDisposable
             _quota.Visibility = Visibility.Collapsed;
         }
 
-        var nativeDetected = ProviderVisibilityStore.Shared.IsCharacterDetected(_provider);
+        var nativeDetected = ProviderVisibilityStore.Shared.IsDetected(_provider.Character());
         var tokens = StatusCards.TokensForModel(_provider);
-        var hasTokens = tokens is not null
-            && ((!string.IsNullOrWhiteSpace(tokens.TodayNumber) && tokens.TodayNumber != "0" && tokens.TodayNumber != "—")
-                || (!string.IsNullOrWhiteSpace(tokens.MonthNumber) && tokens.MonthNumber != "0" && tokens.MonthNumber != "—"));
-        if (tokens is not null && (nativeDetected || hasTokens))
+        if (tokens is not null && (nativeDetected || HasDisplayableTokens(tokens)))
         {
             _tokens.Visibility = Visibility.Visible;
             _tokens.Description = TokenDisplayText.ModeLabel(TokenCountModeStore.Shared.Mode);
@@ -243,7 +240,7 @@ internal sealed class ModelSection : IDisposable
         var now = DateTimeOffset.UtcNow;
         var sessions = ActivityMonitor.Shared.Sessions;
         var routed = ActivityMonitor.LatestSessions(sessions)
-            .Where(s => ModelFamilyRouter.Route(s.Tool, s.Model, PetRoutingMode.ByModel) == _provider)
+            .Where(s => ModelFamilyRouter.Route(s.Tool, s.Model) == _provider)
             .OrderByDescending(ActivityMonitor.SelectionPriority)
             .ThenByDescending(s => s.Modified)
             .ToList();
@@ -292,18 +289,18 @@ internal sealed class ModelSection : IDisposable
             headerParts.Add(phaseLabel);
             if (lead is not null) headerParts.Add(ProviderIdentity.HostDisplayName(lead.Tool));
         }
-        var quota = StatusTaskRows.Quota(_provider, PetRoutingMode.ByModel);
+        var quota = StatusTaskRows.Quota(_provider);
         if (quota is { Sources.Count: > 0 })
         {
             headerParts.Add(FormatQuotaSummary(quota));
         }
         else if (headerParts.Count == 0)
         {
-            var nativeDetected = ProviderVisibilityStore.Shared.IsCharacterDetected(_provider);
-            if (costs.MonthTokens > 0 || costs.TodayTokens > 0)
+            var nativeDetected = ProviderVisibilityStore.Shared.IsDetected(_provider.Character());
+            var tokens = StatusCards.TokensForModel(_provider);
+            if (HasDisplayableTokens(tokens))
             {
-                var tokens = StatusCards.TokensForModel(_provider);
-                if (tokens is not null) headerParts.Add($"{tokens.Today} · {tokens.Month}");
+                headerParts.Add($"{tokens!.Today} · {tokens.Month}");
             }
             else
             {
@@ -314,6 +311,15 @@ internal sealed class ModelSection : IDisposable
         }
         _status.Text = string.Join("  ·  ", headerParts);
     }
+
+    /// 共用口径：检查 StatusCards.TokensForModel 返回的今日或本月数字是否有效（排除未扫、0、过期 "—"），
+    /// 确保同卡折叠头与展开行在冷启动与跨日时始终一致。
+    private static bool HasDisplayableTokens(StatusTokens? tokens) =>
+        tokens is not null
+        && (IsPositiveTokenNumber(tokens.TodayNumber) || IsPositiveTokenNumber(tokens.MonthNumber));
+
+    private static bool IsPositiveTokenNumber(string? number) =>
+        !string.IsNullOrWhiteSpace(number) && number != "0" && number != "—";
 
     public void Dispose()
     {

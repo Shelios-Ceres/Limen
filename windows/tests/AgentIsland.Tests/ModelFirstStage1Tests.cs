@@ -92,11 +92,6 @@ public static class ModelFirstStage1Tests
         Expect(ProviderIdentity.HostDisplayName(DisplayProvider.Antigravity), "Antigravity");
         Expect(ProviderIdentity.HostDisplayName(DisplayProvider.Codex), "Codex");
 
-        Expect(ProviderIdentity.CharacterDisplayName(DisplayProvider.Antigravity, PetRoutingMode.ByModel), "Gemini");
-        Expect(ProviderIdentity.CharacterDisplayName(DisplayProvider.Codex, PetRoutingMode.ByModel), "GPT");
-        Expect(ProviderIdentity.CharacterDisplayName(DisplayProvider.Antigravity, PetRoutingMode.ByHost), "Antigravity");
-        Expect(ProviderIdentity.CharacterDisplayName(DisplayProvider.Codex, PetRoutingMode.ByHost), "Codex");
-
         var saved = L10n.Current;
         try
         {
@@ -179,14 +174,14 @@ public static class ModelFirstStage1Tests
                 agyUpdatedAt: now.AddHours(-2));
 
             // Gemini 卡：单一原生直属源 AGY -> 省略来源头
-            var gemini = StatusTaskRows.ResolveQuota(DisplayProvider.Antigravity, PetRoutingMode.ByModel, input);
+            var gemini = StatusTaskRows.ResolveQuota(DisplayProvider.Antigravity, input);
             Expect(gemini is not null && gemini.Sources.Count == 1, "Gemini resolves single agy-gemini pool");
             Expect(gemini!.Sources[0].PoolId == QuotaPoolIds.AgyGemini && gemini.Sources[0].SourceLabel == "AGY", "agy-gemini metadata");
             Expect(gemini.Sources[0].IsNativeDirect && !gemini.ShowsSourceHeaders, "single native AGY pool hides header");
             Expect(gemini.Sources[0].Stale, "AGY pool reflects its own Stale state");
 
             // GPT (Codex) 卡：Codex 原生在前（新鲜、Plan=PLUS）+ AGY 3P 跨宿主在后（独立 Stale=true）
-            var gpt = StatusTaskRows.ResolveQuota(DisplayProvider.Codex, PetRoutingMode.ByModel, input);
+            var gpt = StatusTaskRows.ResolveQuota(DisplayProvider.Codex, input);
             Expect(gpt is not null && gpt.Sources.Count == 2, "GPT resolves Codex + AGY 3P dual sources");
             Expect(gpt!.ShowsSourceHeaders, "multi-source stack shows source headers");
             Expect(gpt.Sources[0].PoolId == QuotaPoolIds.Codex && gpt.Sources[0].IsNativeDirect, "native Codex pool comes first");
@@ -196,30 +191,23 @@ public static class ModelFirstStage1Tests
             Expect(gpt.Sources[1].Stale, "AGY 3P pool carries independent Stale=true");
 
             // Claude 卡（未装原生 Claude）：仅挂 AGY 3P，跨宿主单源必须显示来源小标题行
-            var claude = StatusTaskRows.ResolveQuota(DisplayProvider.Claude, PetRoutingMode.ByModel, input);
+            var claude = StatusTaskRows.ResolveQuota(DisplayProvider.Claude, input);
             Expect(claude is not null && claude.Sources.Count == 1, "uninstalled Claude gets AGY 3P pool alone");
             Expect(claude!.Sources[0].PoolId == QuotaPoolIds.AgyThirdParty && !claude.Sources[0].IsNativeDirect, "Claude pool is AGY 3P");
             Expect(claude.ShowsSourceHeaders, "single cross-host AGY 3P pool shows source header");
 
-            // ByHost 模式下不把 AGY 3P 挂到 Claude / Codex
-            var claudeByHost = StatusTaskRows.ResolveQuota(DisplayProvider.Claude, PetRoutingMode.ByHost, input);
-            Expect(claudeByHost is null, "ByHost does not attach AGY 3P to uninstalled Claude");
-            var codexByHost = StatusTaskRows.ResolveQuota(DisplayProvider.Codex, PetRoutingMode.ByHost, input);
-            Expect(codexByHost is not null && codexByHost.Sources.Count == 1 && codexByHost.Sources[0].PoolId == QuotaPoolIds.Codex,
-                "ByHost keeps Codex native-only");
-
             // Kimi 卡：单一原生直属源，Plan=MAX，隐藏来源头
-            var kimi = StatusTaskRows.ResolveQuota(DisplayProvider.Kimi, PetRoutingMode.ByModel, input);
+            var kimi = StatusTaskRows.ResolveQuota(DisplayProvider.Kimi, input);
             Expect(kimi is not null && kimi.Sources.Count == 1 && kimi.Sources[0].PoolId == QuotaPoolIds.Kimi
                 && kimi.Sources[0].Plan == "MAX" && !kimi.ShowsSourceHeaders, "Kimi native pool with sunk Plan");
 
             // DeepSeek / Grok 无官方额度池 -> null
-            Expect(StatusTaskRows.ResolveQuota(DisplayProvider.DeepSeek, PetRoutingMode.ByModel, input) is null, "DeepSeek has no quota pool");
-            Expect(StatusTaskRows.ResolveQuota(DisplayProvider.Grok, PetRoutingMode.ByModel, input) is null, "Grok has no quota pool");
+            Expect(StatusTaskRows.ResolveQuota(DisplayProvider.DeepSeek, input) is null, "DeepSeek has no quota pool");
+            Expect(StatusTaskRows.ResolveQuota(DisplayProvider.Grok, input) is null, "Grok has no quota pool");
 
             // 3. AGY 未登录（snapshot == null）或仅有 Gemini 桶无 3P 桶，或 3P 桶全过期无有效读数 -> 绝不刷空白同步态到 Claude/GPT
             var noAgyLogin = input with { AgySnapshot = null };
-            Expect(StatusTaskRows.ResolveQuota(DisplayProvider.Claude, PetRoutingMode.ByModel, noAgyLogin) is null,
+            Expect(StatusTaskRows.ResolveQuota(DisplayProvider.Claude, noAgyLogin) is null,
                 "AGY without snapshot never attaches blank syncing state to Claude");
             Expect(!StatusTaskRows.HasLinkedCrossHostQuota(DisplayProvider.Claude, noAgyLogin),
                 "HasLinkedCrossHostQuota is false when AGY snapshot is null");
@@ -232,7 +220,7 @@ public static class ModelFirstStage1Tests
                     ThirdPartyFiveHour: new AntigravityQuotaBucket(0.40, now.AddMinutes(-10)),
                     ThirdPartyWeekly: new AntigravityQuotaBucket(0.55, now.AddMinutes(-5))),
             };
-            Expect(StatusTaskRows.ResolveQuota(DisplayProvider.Claude, PetRoutingMode.ByModel, expired3pOnly) is null,
+            Expect(StatusTaskRows.ResolveQuota(DisplayProvider.Claude, expired3pOnly) is null,
                 "fully expired 3P buckets without live reading do not attach syncing-only pool to Claude");
 
             // 3b. AGY 3P 满额重置（Used == 0 && ResetAt == null）仍产出有效 3P 池（剩余 100%）
@@ -246,7 +234,7 @@ public static class ModelFirstStage1Tests
                     ThirdPartyFiveHour: new AntigravityQuotaBucket(0.0, null),
                     ThirdPartyWeekly: new AntigravityQuotaBucket(0.0, null)),
             };
-            var claudeFullReset = StatusTaskRows.ResolveQuota(DisplayProvider.Claude, PetRoutingMode.ByModel, fullReset3p);
+            var claudeFullReset = StatusTaskRows.ResolveQuota(DisplayProvider.Claude, fullReset3p);
             Expect(claudeFullReset is { Sources.Count: 1 }
                 && claudeFullReset.Sources[0].PoolId == QuotaPoolIds.AgyThirdParty
                 && !claudeFullReset.Sources[0].Stale
@@ -265,7 +253,7 @@ public static class ModelFirstStage1Tests
                     ThirdPartyFiveHour: new AntigravityQuotaBucket(0.40, now.AddMinutes(-5)),
                     ThirdPartyWeekly: new AntigravityQuotaBucket(0.55, now.AddDays(4))),
             };
-            var claudeMixed3p = StatusTaskRows.ResolveQuota(DisplayProvider.Claude, PetRoutingMode.ByModel, mixed3p);
+            var claudeMixed3p = StatusTaskRows.ResolveQuota(DisplayProvider.Claude, mixed3p);
             Expect(claudeMixed3p is { Sources.Count: 1 }
                 && claudeMixed3p.Sources[0].Stale
                 && claudeMixed3p.Sources[0].Windows.Count == 2
@@ -275,9 +263,9 @@ public static class ModelFirstStage1Tests
 
             // 4. 宿主 Antigravity 隐藏时，agy-gemini 与 agy-3p 均不得产出
             var agyHidden = input with { IsHostShown = p => p == DisplayProvider.Codex };
-            Expect(StatusTaskRows.ResolveQuota(DisplayProvider.Antigravity, PetRoutingMode.ByModel, agyHidden) is null,
+            Expect(StatusTaskRows.ResolveQuota(DisplayProvider.Antigravity, agyHidden) is null,
                 "hidden AGY host yields no agy-gemini pool");
-            Expect(StatusTaskRows.ResolveQuota(DisplayProvider.Claude, PetRoutingMode.ByModel, agyHidden) is null,
+            Expect(StatusTaskRows.ResolveQuota(DisplayProvider.Claude, agyHidden) is null,
                 "hidden AGY host yields no agy-3p pool");
         }
         finally
@@ -313,7 +301,7 @@ public static class ModelFirstStage1Tests
                 Warnings = new[] { "Sign in to Claude Code" },
             };
 
-            var sanitized = RoutedActivity.SanitizeCardForRouting(card, PetRoutingMode.ByModel, nativeDetected: false);
+            var sanitized = RoutedActivity.SanitizeCardForRouting(card, nativeDetected: false);
             Expect(sanitized.Warnings.Count == 0 && sanitized.Note.Count == 0 && sanitized.Plan is null && sanitized.Tokens is null,
                 "uninstalled native Claude still suppresses native warnings, note, plan and empty tokens");
             Expect(sanitized.Quota is { Sources.Count: 1 } && sanitized.Quota.Sources[0].PoolId == QuotaPoolIds.AgyThirdParty,
@@ -346,7 +334,7 @@ public static class ModelFirstStage1Tests
                 (DisplayProvider.Antigravity, HasActiveSession: false, agyGeminiQuota),
                 (DisplayProvider.Codex, HasActiveSession: true, codexQuota),
                 (DisplayProvider.Claude, HasActiveSession: false, claude3pOnlyQuota),
-            }, PetRoutingMode.ByModel);
+            });
             Expect(pickActive is not null && pickActive.Provider == DisplayProvider.Codex, "active session model wins panel pin");
             Expect(pickActive!.Label, "GPT · Codex");
             Expect(pickActive.Quota.Sources.Count == 1 && pickActive.Quota.Sources[0].PoolId == QuotaPoolIds.Codex,
@@ -359,7 +347,7 @@ public static class ModelFirstStage1Tests
                 (DisplayProvider.Claude, HasActiveSession: false, claude3pOnlyQuota),
                 (DisplayProvider.DeepSeek, HasActiveSession: true, (StatusQuota?)null),
                 (DisplayProvider.Antigravity, HasActiveSession: false, agyGeminiQuota),
-            }, PetRoutingMode.ByModel);
+            });
             Expect(pickIdle is not null && pickIdle.Provider == DisplayProvider.Antigravity && pickIdle.Label == "Gemini · AGY",
                 $"idle all-agents card prefers native direct pool Gemini · AGY over earlier cross-host Claude · Antigravity (got {pickIdle?.Label})");
 
@@ -367,7 +355,7 @@ public static class ModelFirstStage1Tests
             var pick3p = StatusTaskRows.PickPinnedPanelQuota(new[]
             {
                 (DisplayProvider.Claude, HasActiveSession: false, claude3pOnlyQuota),
-            }, PetRoutingMode.ByModel);
+            });
             Expect(pick3p is not null && pick3p.Label == "Claude · Antigravity", $"cross-host pin labels Claude · Antigravity (got {pick3p?.Label})");
             Expect(!pick3p!.Label.Contains("3p", StringComparison.OrdinalIgnoreCase), $"pinned label has zero 3P (got {pick3p.Label})");
 
@@ -428,13 +416,13 @@ public static class ModelFirstStage1Tests
 
             var models = new[]
             {
-                (DisplayProvider.Claude, StatusTaskRows.ResolveQuota(DisplayProvider.Claude, PetRoutingMode.ByModel, input)),
-                (DisplayProvider.Codex, StatusTaskRows.ResolveQuota(DisplayProvider.Codex, PetRoutingMode.ByModel, input)),
-                (DisplayProvider.Antigravity, StatusTaskRows.ResolveQuota(DisplayProvider.Antigravity, PetRoutingMode.ByModel, input)),
+                (DisplayProvider.Claude, StatusTaskRows.ResolveQuota(DisplayProvider.Claude, input)),
+                (DisplayProvider.Codex, StatusTaskRows.ResolveQuota(DisplayProvider.Codex, input)),
+                (DisplayProvider.Antigravity, StatusTaskRows.ResolveQuota(DisplayProvider.Antigravity, input)),
             };
 
             // Remaining 口径：AGY Claude/GPT 0.40 used -> 60%；Codex 0.25 used -> 75%；AGY Gemini 0.03 used -> 97%
-            var tipRemaining = StatusCards.BuildTrayTooltip(models, ActivityState.Working, showsRemaining: true, PetRoutingMode.ByModel);
+            var tipRemaining = StatusCards.BuildTrayTooltip(models, ActivityState.Working, showsRemaining: true);
             Expect(tipRemaining.Contains("AGY Claude/GPT 60%", StringComparison.Ordinal), $"Remaining tooltip shows AGY Claude/GPT 60% (got: {tipRemaining})");
             Expect(tipRemaining.Contains("Codex 75%", StringComparison.Ordinal), $"Remaining tooltip shows Codex 75% (got: {tipRemaining})");
             Expect(tipRemaining.Contains("AGY Gemini 97%", StringComparison.Ordinal), $"Remaining tooltip shows AGY Gemini 97% (got: {tipRemaining})");
@@ -443,7 +431,7 @@ public static class ModelFirstStage1Tests
             Expect(!tipRemaining.Contains("3p", StringComparison.OrdinalIgnoreCase), $"Remaining tooltip has zero 3P (got: {tipRemaining})");
 
             // Used 口径：AGY Claude/GPT -> 40%；Codex -> 25%；AGY Gemini -> 3%
-            var tipUsed = StatusCards.BuildTrayTooltip(models, ActivityState.Idle, showsRemaining: false, PetRoutingMode.ByModel);
+            var tipUsed = StatusCards.BuildTrayTooltip(models, ActivityState.Idle, showsRemaining: false);
             Expect(tipUsed.Contains("AGY Claude/GPT 40%", StringComparison.Ordinal), $"Used tooltip shows AGY Claude/GPT 40% (got: {tipUsed})");
             Expect(tipUsed.Contains("Codex 25%", StringComparison.Ordinal), $"Used tooltip shows Codex 25% (got: {tipUsed})");
             Expect(tipUsed.Contains("AGY Gemini 3%", StringComparison.Ordinal), $"Used tooltip shows AGY Gemini 3% (got: {tipUsed})");
@@ -455,7 +443,7 @@ public static class ModelFirstStage1Tests
                 (DisplayProvider.Claude, (StatusQuota?)new StatusQuota(new[] { new StatusQuotaWindow("5h", "80%", 0.20) }, Stale: false)),
                 (DisplayProvider.Kimi, (StatusQuota?)new StatusQuota(new[] { new StatusQuotaWindow("5h", "70%", 0.30) }, Stale: false)),
             };
-            var legacyTip = StatusCards.BuildTrayTooltip(legacyModels, ActivityState.Idle, showsRemaining: true, PetRoutingMode.ByModel);
+            var legacyTip = StatusCards.BuildTrayTooltip(legacyModels, ActivityState.Idle, showsRemaining: true);
             Expect(legacyTip.Contains("Claude 80%", StringComparison.Ordinal) && legacyTip.Contains("Kimi 70%", StringComparison.Ordinal),
                 $"legacy 2-arg StatusQuota pools are scoped per model and never collide (got: {legacyTip})");
 
@@ -466,7 +454,7 @@ public static class ModelFirstStage1Tests
                     new StatusQuotaSource($"pool-{i}", $"VeryLongPoolName-{i}", false,
                         new[] { new StatusQuotaWindow("5h", "50%", 0.5) }, Stale: false),
                 })));
-            var capped = StatusCards.BuildTrayTooltip(huge, ActivityState.NeedsYou, showsRemaining: true, PetRoutingMode.ByModel);
+            var capped = StatusCards.BuildTrayTooltip(huge, ActivityState.NeedsYou, showsRemaining: true);
             Expect(capped.Length <= 127 && capped.EndsWith('…'), $"tooltip caps cleanly at 127 chars (len={capped.Length})");
         }
         finally
@@ -484,10 +472,12 @@ public static class ModelFirstStage1Tests
         var prevHidden = Preferences.Get<List<string>?>("AgentIsland.drawer.hidden");
         var prevModelPinned = Preferences.Get<List<string>?>("AgentIsland.drawer.modelPinned");
         var prevModelHidden = Preferences.Get<List<string>?>("AgentIsland.drawer.modelHidden");
+        var prevMigrated = Preferences.Get<bool?>(DrawerStore.ModelVisibilityMigratedKey);
         Preferences.Remove("AgentIsland.drawer.shown");
         Preferences.Remove("AgentIsland.drawer.hidden");
         Preferences.Remove("AgentIsland.drawer.modelPinned");
         Preferences.Remove("AgentIsland.drawer.modelHidden");
+        Preferences.Remove(DrawerStore.ModelVisibilityMigratedKey);
         Preferences.Forget();
         DrawerStore.Shared.ReloadVisibilityFromPreferencesForTests();
 
@@ -525,7 +515,6 @@ public static class ModelFirstStage1Tests
             //    方案 A 下供电宿主 Antigravity Open 时同步清醒（null），Antigravity 离场则同步入睡。
             var visibleInitial = RoutedActivity.VisibleCharacters(
                 DisplayProviders.All,
-                PetRoutingMode.ByModel,
                 ProviderVisibilityStore.Shared.IsShown,
                 DrawerStore.Shared.IsModelHidden,
                 Array.Empty<ScannedSession>(),
@@ -539,7 +528,7 @@ public static class ModelFirstStage1Tests
             Expect(!visibleInitial[DisplayProvider.DeepSeek], "uninstalled DeepSeek without pool or session stays hidden");
 
             var awayClaude = RoutedActivity.Away(
-                DisplayProvider.Claude, PetRoutingMode.ByModel,
+                DisplayProvider.Claude,
                 Array.Empty<ScannedSession>(), presence, now,
                 p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
                 isNativeDetected: p => p == DisplayProvider.Antigravity,
@@ -547,7 +536,7 @@ public static class ModelFirstStage1Tests
             Expect(awayClaude is null, "Plan A: uninstalled Claude with linked Antigravity pool stays awake while AGY is Open");
 
             var awayGpt = RoutedActivity.Away(
-                DisplayProvider.Codex, PetRoutingMode.ByModel,
+                DisplayProvider.Codex,
                 Array.Empty<ScannedSession>(), presence, now,
                 p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
                 isNativeDetected: p => p == DisplayProvider.Antigravity,
@@ -555,14 +544,13 @@ public static class ModelFirstStage1Tests
             Expect(awayGpt is null, "Plan A: uninstalled GPT with linked Antigravity pool stays awake while AGY is Open");
 
             // 2. 用户在抽屉右键菜单隐藏未装 Claude
-            DrawerStore.Shared.SetModelShown(DisplayProvider.Claude, shown: false, nativeDetected: false);
+            DrawerStore.Shared.SetModelShown(DisplayProvider.Claude, shown: false);
             Expect(DrawerStore.Shared.IsModelHidden(DisplayProvider.Claude), "Claude marked hidden in model visibility");
             Expect(!ProviderVisibilityStore.Shared.IsShown(DisplayProvider.Claude), "native IsShown(Claude) remains false after hide");
             Expect(visibilityEvents == 0, $"hiding uninstalled model never fires ProviderVisibilityStore.PropertyChanged (got {visibilityEvents})");
 
             var visibleAfterHide = RoutedActivity.VisibleCharacters(
                 DisplayProviders.All,
-                PetRoutingMode.ByModel,
                 ProviderVisibilityStore.Shared.IsShown,
                 DrawerStore.Shared.IsModelHidden,
                 Array.Empty<ScannedSession>(),
@@ -572,11 +560,13 @@ public static class ModelFirstStage1Tests
                 DrawerStore.Shared.IsModelPinned);
             Expect(!visibleAfterHide[DisplayProvider.Claude], "hidden Claude leaves drawer even with AGY 3P pool");
 
-            // 3. 模拟历史旧版残留原生 _hidden，然后用户在右键菜单重新勾选固定显示未装 Claude
+            // 3. 模拟历史旧版残留原生 _hidden，迁移后用户重新勾选固定显示未装 Claude
             Preferences.Set("AgentIsland.drawer.hidden", new List<string> { "claude" });
+            Preferences.Remove(DrawerStore.ModelVisibilityMigratedKey);
+            Preferences.Forget();
             DrawerStore.Shared.ReloadVisibilityFromPreferencesForTests();
-            DrawerStore.Shared.SetModelShown(DisplayProvider.Claude, shown: true, nativeDetected: false);
-            Expect(!DrawerStore.Shared.IsModelHidden(DisplayProvider.Claude), "re-checking clears both model and legacy native hidden flags");
+            DrawerStore.Shared.SetModelShown(DisplayProvider.Claude, shown: true);
+            Expect(!DrawerStore.Shared.IsModelHidden(DisplayProvider.Claude), "re-checking clears model hidden flag");
             Expect(DrawerStore.Shared.IsModelPinned(DisplayProvider.Claude), "re-checking pins uninstalled model");
             Expect(!ProviderVisibilityStore.Shared.IsShown(DisplayProvider.Claude),
                 "CRITICAL: re-checking uninstalled Claude MUST keep ProviderVisibilityStore.IsShown(Claude) == false!");
@@ -587,7 +577,6 @@ public static class ModelFirstStage1Tests
             // 方案 A 下无供电宿主（无原生、无池、无活跃/15m 会话）时自然入睡（Closed），同时原生 IsShown 恒为 false。
             var visiblePinnedWithoutPool = RoutedActivity.VisibleCharacters(
                 DisplayProviders.All,
-                PetRoutingMode.ByModel,
                 ProviderVisibilityStore.Shared.IsShown,
                 DrawerStore.Shared.IsModelHidden,
                 Array.Empty<ScannedSession>(),
@@ -598,7 +587,7 @@ public static class ModelFirstStage1Tests
             Expect(visiblePinnedWithoutPool[DisplayProvider.Claude], "manually pinned uninstalled Claude stays in drawer");
 
             var awayPinned = RoutedActivity.Away(
-                DisplayProvider.Claude, PetRoutingMode.ByModel,
+                DisplayProvider.Claude,
                 Array.Empty<ScannedSession>(), presence, now,
                 hasLinkedQuotaPool: _ => false,
                 isNativeDetected: _ => false,
@@ -611,15 +600,16 @@ public static class ModelFirstStage1Tests
             Expect(DrawerStore.Shared.IsModelPinned(DisplayProvider.Claude), "modelPinned persists and reloads from Preferences");
             Expect(!ProviderVisibilityStore.Shared.IsShown(DisplayProvider.Claude), "reloaded uninstalled Claude IsShown stays false");
 
-            // 4b. 脏 settings.json 同时残留 _shown:["claude"] + _hidden:["claude"]（初始 IsShown == false）：
-            //     重新勾选固定必须先清掉脏 _shown，绝不因清除 _hidden 反向将 ProviderVisibilityStore.IsShown(Claude) 翻成 true！
+            // 4b. 脏 settings.json 同时残留 _shown:["claude"] + _hidden:["claude"]：
+            //     一次性迁移自动清空旧 _shown / _hidden 并并入 _modelHidden，随后固定 Claude 时 IsShown 恒为 false！
             Preferences.Set("AgentIsland.drawer.shown", new List<string> { "claude" });
             Preferences.Set("AgentIsland.drawer.hidden", new List<string> { "claude" });
+            Preferences.Remove(DrawerStore.ModelVisibilityMigratedKey);
             Preferences.Forget();
             DrawerStore.Shared.ReloadVisibilityFromPreferencesForTests();
             Expect(!ProviderVisibilityStore.Shared.IsShown(DisplayProvider.Claude),
-                "dirty _shown+_hidden combo starts with native IsShown(Claude) == false");
-            DrawerStore.Shared.SetModelShown(DisplayProvider.Claude, shown: true, nativeDetected: false);
+                "dirty _shown+_hidden combo migrates cleanly with native IsShown(Claude) == false");
+            DrawerStore.Shared.SetModelShown(DisplayProvider.Claude, shown: true);
             Expect(!ProviderVisibilityStore.Shared.IsShown(DisplayProvider.Claude),
                 "CRITICAL: pinning uninstalled Claude with dirty _shown+_hidden MUST keep IsShown(Claude) == false");
             Preferences.Forget();
@@ -652,6 +642,8 @@ public static class ModelFirstStage1Tests
             RestoreList("AgentIsland.drawer.hidden", prevHidden);
             RestoreList("AgentIsland.drawer.modelPinned", prevModelPinned);
             RestoreList("AgentIsland.drawer.modelHidden", prevModelHidden);
+            if (prevMigrated is { } m) Preferences.Set(DrawerStore.ModelVisibilityMigratedKey, m);
+            else Preferences.Remove(DrawerStore.ModelVisibilityMigratedKey);
             Preferences.Forget();
             DrawerStore.Shared.ReloadVisibilityFromPreferencesForTests();
         }

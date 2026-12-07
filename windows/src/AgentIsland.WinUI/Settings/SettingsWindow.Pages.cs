@@ -99,7 +99,6 @@ internal sealed partial class SettingsWindow
         var presence = App.Current.Drawer?.PresenceSnapshot() ?? AgentPresences.Now();
         var requested = RoutedActivity.VisibleCharacters(
             store.Order,
-            PetRoutingMode.ByModel,
             visibility.IsShown,
             store.IsModelHidden,
             ActivityMonitor.Shared.Sessions,

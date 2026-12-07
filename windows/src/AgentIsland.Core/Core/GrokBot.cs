@@ -10,8 +10,11 @@ public static class GrokBot
 
     private static volatile bool _seen;
 
+    /// Test seam: isolates Grok Bot detection from prior process-wide _seen or host disk installs.
+    internal static bool? InstalledOverride { get; set; }
+
     /// Installed per user or for all users; a file-exists check, nothing read.
-    public static bool Installed => IsInstalled(_seen, File.Exists);
+    public static bool Installed => InstalledOverride ?? IsInstalled(_seen, File.Exists);
 
     /// A process seen running counts as installed wherever it lives.
     internal static void NoteRunning() => _seen = true;

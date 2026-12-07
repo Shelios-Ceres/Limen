@@ -8,14 +8,14 @@ using static AgentIsland.Tests.Check;
 
 namespace AgentIsland.Tests;
 
-/// 方案 A（按实际模型家族驱动桌面宠物 / 可切换按宿主）离线全量单元测试：
-/// 1) ModelFamilyRouter 全家族与前缀/合成/未知/ByHost 路由与 HostBadge；
+/// Model-First（按实际模型家族驱动桌面宠物）离线全量单元测试：
+/// 1) ModelFamilyRouter 全家族与前缀/合成/未知路由与 HostBadge；
 /// 2) 6 宿主尾段模型提取 + 会话级缓存防闪回 + 中途切模型 + Kimi config.toml 映射 + 子任务不拆树；
 /// 3) 解耦不误睡与不误触未安装宿主额度探针；
 /// 4) 多宿主同模型聚合（真实宿主分类、优先级选态、仅顶层 Running 累加、全量任务树合并）；
-/// 5) HoverCard 跨宿主微标、ByHost 隐藏、纯跨宿主噪声抑制与 Antigravity 4 桶额度不串台；
+/// 5) HoverCard 宿主自适应分组、纯跨宿主噪声抑制与 Antigravity 4 桶额度不串台；
 /// 6) SpeechRoutingGuard 跨宠物去重与旧宿主队列/气泡收敛；
-/// 7) PetRoutingMode 持久化默认 ByModel 与往返读写。
+/// 7) 已退役旧键清理与 macOS 兼容 L10n 保留。
 public static class ModelRoutingTests
 {
     public static void RunAll()
@@ -81,14 +81,12 @@ public static class ModelRoutingTests
         Expect(ModelFamilyRouter.FamilyOf("cursor") is null, "cursor -> null");
         Expect(ModelFamilyRouter.FamilyOf("llama-4-scout") is null, "unknown model -> null");
 
-        // Route in ByModel vs ByHost
-        Expect(ModelFamilyRouter.Route(TriggerTool.Antigravity, "claude-opus-4-6", PetRoutingMode.ByModel) == DisplayProvider.Claude,
-            "ByModel routes AGY running claude to Claude");
-        Expect(ModelFamilyRouter.Route(TriggerTool.Antigravity, "claude-opus-4-6", PetRoutingMode.ByHost) == DisplayProvider.Antigravity,
-            "ByHost keeps AGY running claude on Antigravity");
-        Expect(ModelFamilyRouter.Route(TriggerTool.Cursor, null, PetRoutingMode.ByModel) == DisplayProvider.Grok,
+        // Route (Model-First)
+        Expect(ModelFamilyRouter.Route(TriggerTool.Antigravity, "claude-opus-4-6") == DisplayProvider.Claude,
+            "routes AGY running claude to Claude");
+        Expect(ModelFamilyRouter.Route(TriggerTool.Cursor, null) == DisplayProvider.Grok,
             "Cursor with null model falls back to Grok character");
-        Expect(ModelFamilyRouter.Route(TriggerTool.Antigravity, "unknown-model", PetRoutingMode.ByModel) == DisplayProvider.Antigravity,
+        Expect(ModelFamilyRouter.Route(TriggerTool.Antigravity, "unknown-model") == DisplayProvider.Antigravity,
             "unknown model falls back to host");
 
         // HostBadge
@@ -100,7 +98,7 @@ public static class ModelRoutingTests
         Expect(ModelFamilyRouter.HostBadge(TriggerTool.Grok) == "via Grok", "Grok badge");
         Expect(ModelFamilyRouter.HostBadge(TriggerTool.Cursor) == "via Cursor", "Cursor badge");
 
-        Console.WriteLine("PASS router: all model families, prefixes, synthetic/unknown fallback, ByHost override, and HostBadge");
+        Console.WriteLine("PASS router: all model families, prefixes, synthetic/unknown fallback, and HostBadge");
     }
 
     private static void TailExtractionCachingSwitchingAndTaskTrees()
@@ -344,51 +342,44 @@ public static class ModelRoutingTests
             [TriggerTool.Antigravity] = AgentPresence.Open,
         };
 
-        // 1. ByModel 下：未安装/已关闭的 Claude 宠物由 AGY 在场支撑，清醒不睡！
-        var awayModel = RoutedActivity.Away(DisplayProvider.Claude, PetRoutingMode.ByModel, sessions, presence, now);
-        Expect(awayModel is null, "ByModel: Clawd stays awake while AGY running claude-opus is Open");
-
-        // 切回 ByHost 后：严格按原生 Claude 判定 -> Closed
-        var awayHost = RoutedActivity.Away(DisplayProvider.Claude, PetRoutingMode.ByHost, sessions, presence, now);
-        Expect(awayHost == AgentPresence.Closed, "ByHost: Clawd rests as Closed when Claude app is closed");
+        // 1. Model-First 下：未安装/已关闭的 Claude 宠物由 AGY 在场支撑，清醒不睡！
+        var awayModel = RoutedActivity.Away(DisplayProvider.Claude, sessions, presence, now);
+        Expect(awayModel is null, "Clawd stays awake while AGY running claude-opus is Open");
 
         // 2. 抽屉动态可见性：未安装 Claude 动态入场；原生 ProviderVisibilityStore 绝不被篡改！
         var visible = RoutedActivity.VisibleCharacters(
             DisplayProviders.All,
-            PetRoutingMode.ByModel,
             p => p == DisplayProvider.Antigravity,
             _ => false,
             sessions,
             presence,
             now);
-        Expect(visible[DisplayProvider.Claude], "ByModel: uninstalled Claude enters drawer dynamically when AGY runs claude-opus");
+        Expect(visible[DisplayProvider.Claude], "uninstalled Claude enters drawer dynamically when AGY runs claude-opus");
         Expect(visible[DisplayProvider.Antigravity], "native Antigravity stays visible");
         Expect(!visible[DisplayProvider.DeepSeek], "unrelated uninstalled DeepSeek stays out");
 
-        // 右键菜单「Shown agents」勾选语义：动态入场未安装宠物在开关列表里为 On，
-        // 点击一次即下发 SetShown(Claude, false) 写入 _hidden 立即隐藏，绝不把原生 IsShown 翻 true。
+        // 右键菜单「Shown models」勾选语义：动态入场未安装宠物在开关列表里为 On，
+        // 点击一次即下发 SetModelShown(Claude, false) 写入 _modelHidden 立即隐藏，绝不触碰原生 IsShown。
         var switches = DrawerVisibility.Switches(DisplayProviders.All.Select(p => (p, visible[p])).ToList());
         Expect(switches.Single(s => s.Provider == DisplayProvider.Claude).On,
-            "right-click Shown agents shows dynamically entered uninstalled Claude as checked");
+            "right-click Shown models shows dynamically entered uninstalled Claude as checked");
 
         // 用户显式隐藏 Claude 时尊重隐藏
         var hiddenByUser = RoutedActivity.VisibleCharacters(
             DisplayProviders.All,
-            PetRoutingMode.ByModel,
             p => p == DisplayProvider.Antigravity,
             p => p == DisplayProvider.Claude,
             sessions,
             presence,
             now);
-        Expect(!hiddenByUser[DisplayProvider.Claude], "explicit user hide overrides dynamic ByModel entry");
+        Expect(!hiddenByUser[DisplayProvider.Claude], "explicit user hide overrides dynamic model entry");
         var switchesAfterHide = DrawerVisibility.Switches(DisplayProviders.All.Select(p => (p, hiddenByUser[p])).ToList());
         Expect(!switchesAfterHide.Single(s => s.Provider == DisplayProvider.Claude).On,
-            "after hiding once, Shown agents reflects Claude as unchecked");
+            "after hiding once, Shown models reflects Claude as unchecked");
 
         // 路由会话消失后自然退场
         var afterGone = RoutedActivity.VisibleCharacters(
             DisplayProviders.All,
-            PetRoutingMode.ByModel,
             p => p == DisplayProvider.Antigravity,
             _ => false,
             Array.Empty<ScannedSession>(),
@@ -467,7 +458,7 @@ public static class ModelRoutingTests
         // 4. 任务树全量合并（两个跨宿主主对话 + 各自子任务 + 阶段 2 宿主自适应分组头、去行内 via 微标）
         var claudeBucket = new[] { agySession, codexSession };
         var rows = StatusTaskRows.Build(claudeBucket, new Dictionary<string, PhaseReading>(), now, pixel: false,
-            metrics: null, targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            metrics: null, targetCharacter: DisplayProvider.Claude);
         Expect(rows.Count(r => r.Kind == StatusRowKind.HostGroupHeader) == 2, "multi-host Claude card emits two HostGroupHeader rows");
         Expect(rows.Any(r => r.Kind == StatusRowKind.HostGroupHeader && r.Id == "host:antigravity" && r.Name == "Antigravity"), "Antigravity group header emitted");
         Expect(rows.Any(r => r.Kind == StatusRowKind.HostGroupHeader && r.Id == "host:codex" && r.Name == "Codex"), "Codex group header emitted");
@@ -496,22 +487,22 @@ public static class ModelRoutingTests
             Model = "claude-opus-4-6",
         };
 
-        // 1. ByModel 宿主自适应分组（去行内 via 微标）vs ByHost 平铺 + Key 变化检测
+        // 1. Model-First 宿主自适应分组（去行内 via 微标）vs 单一原生平铺 + Key 变化检测
         var modelRows = StatusTaskRows.Build(new[] { agyClaude, nativeClaude }, new Dictionary<string, PhaseReading>(), now,
-            pixel: false, metrics: null, targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
-        var hostRows = StatusTaskRows.Build(new[] { agyClaude, nativeClaude }, new Dictionary<string, PhaseReading>(), now,
-            pixel: false, metrics: null, targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByHost);
+            pixel: false, metrics: null, targetCharacter: DisplayProvider.Claude);
+        var flatNativeRows = StatusTaskRows.Build(new[] { nativeClaude }, new Dictionary<string, PhaseReading>(), now,
+            pixel: false, metrics: null, targetCharacter: DisplayProvider.Claude);
 
-        Expect(modelRows.Count(r => r.Kind == StatusRowKind.HostGroupHeader) == 2, "ByModel groups multi-host Claude card into two host headers");
-        Expect(modelRows.All(r => r.SourceBadge is null), "ByModel grouped rows omit inline SourceBadge");
-        Expect(modelRows.Single(r => r.Id == agyClaude.Id).IsCrossHost, "ByModel marks cross-host AGY row as IsCrossHost");
-        Expect(!modelRows.Single(r => r.Id == nativeClaude.Id).IsCrossHost, "ByModel marks native Claude row as non-cross-host");
-        Expect(hostRows.All(r => r.Kind != StatusRowKind.HostGroupHeader && r.SourceBadge is null), "ByHost stays flat with no group headers or badges");
-        Expect(StatusTaskRows.Key(modelRows) != StatusTaskRows.Key(hostRows), "StatusTaskRows.Key incorporates HostGroupHeader rows");
+        Expect(modelRows.Count(r => r.Kind == StatusRowKind.HostGroupHeader) == 2, "multi-host Claude card groups into two host headers");
+        Expect(modelRows.All(r => r.SourceBadge is null), "grouped rows omit inline SourceBadge");
+        Expect(modelRows.Single(r => r.Id == agyClaude.Id).IsCrossHost, "marks cross-host AGY row as IsCrossHost");
+        Expect(!modelRows.Single(r => r.Id == nativeClaude.Id).IsCrossHost, "marks native Claude row as non-cross-host");
+        Expect(flatNativeRows.All(r => r.Kind != StatusRowKind.HostGroupHeader && r.SourceBadge is null), "single native host stays flat with no group headers or badges");
+        Expect(StatusTaskRows.Key(modelRows) != StatusTaskRows.Key(flatNativeRows), "StatusTaskRows.Key incorporates HostGroupHeader rows");
 
         // 2. 纯跨宿主路由卡抑制未安装/无效额度原生宿主的报错、过期与登录提示
         var crossHostOnlyRows = StatusTaskRows.Build(new[] { agyClaude }, new Dictionary<string, PhaseReading>(), now,
-            pixel: false, metrics: null, targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            pixel: false, metrics: null, targetCharacter: DisplayProvider.Claude);
         var noisyCard = new StatusCard(
             DisplayProvider.Claude, "Claude", "Working", null, StatusCards.Tasks(1),
             Array.Empty<StatusMeter>(),
@@ -524,7 +515,7 @@ public static class ModelRoutingTests
             Warnings = new[] { "Sign in to Claude Code" },
         };
 
-        var sanitizedUninstalled = RoutedActivity.SanitizeCardForRouting(noisyCard, PetRoutingMode.ByModel, nativeDetected: false);
+        var sanitizedUninstalled = RoutedActivity.SanitizeCardForRouting(noisyCard, nativeDetected: false);
         Expect(sanitizedUninstalled.Warnings.Count == 0 && sanitizedUninstalled.Note.Count == 0
             && sanitizedUninstalled.Quota is null && sanitizedUninstalled.Plan is null && sanitizedUninstalled.Tokens is null,
             "uninstalled native host card suppresses warnings, stale quota, plan and empty tokens for cross-host-only tasks");
@@ -532,17 +523,17 @@ public static class ModelRoutingTests
         // 15m~60m RoutedIdleHold 空任务窗口：跨宿主任务已过 15m 从 TaskRows 消失，但未安装宠物仍清醒留在抽屉，
         // 依然必须抑制原生未安装噪声，不能突然露出 "Tokens: Not scanned yet" 或未登录报错。
         var idleHoldCard = noisyCard with { TaskRows = Array.Empty<StatusTaskRow>() };
-        var sanitizedIdleHold = RoutedActivity.SanitizeCardForRouting(idleHoldCard, PetRoutingMode.ByModel, nativeDetected: false);
+        var sanitizedIdleHold = RoutedActivity.SanitizeCardForRouting(idleHoldCard, nativeDetected: false);
         Expect(sanitizedIdleHold.Warnings.Count == 0 && sanitizedIdleHold.Note.Count == 0
             && sanitizedIdleHold.Quota is null && sanitizedIdleHold.Plan is null && sanitizedIdleHold.Tokens is null,
             "uninstalled native host suppresses native noise even during 15m~60m RoutedIdleHold empty-task window");
 
         // 已安装的原生宿主在空任务窗口仍正常保留其自身卡片信息
-        var keptInstalledIdle = RoutedActivity.SanitizeCardForRouting(idleHoldCard, PetRoutingMode.ByModel, nativeDetected: true);
+        var keptInstalledIdle = RoutedActivity.SanitizeCardForRouting(idleHoldCard, nativeDetected: true);
         Expect(keptInstalledIdle.Warnings.Count == 1 && keptInstalledIdle.Quota is not null,
             "detected native host with empty task list preserves its own warnings and quota");
 
-        var sanitizedStale = RoutedActivity.SanitizeCardForRouting(noisyCard, PetRoutingMode.ByModel, nativeDetected: true);
+        var sanitizedStale = RoutedActivity.SanitizeCardForRouting(noisyCard, nativeDetected: true);
         Expect(sanitizedStale.Warnings.Count == 0 && sanitizedStale.Quota is null && sanitizedStale.Tokens is not null,
             "detected native host with only stale/syncing error suppresses misleading banner while keeping local tokens");
 
@@ -550,16 +541,13 @@ public static class ModelRoutingTests
         {
             Quota = new StatusQuota(new[] { new StatusQuotaWindow("5h", "32%", 0.32) }, Stale: false),
         };
-        var keptValid = RoutedActivity.SanitizeCardForRouting(validQuotaCard, PetRoutingMode.ByModel, nativeDetected: true);
+        var keptValid = RoutedActivity.SanitizeCardForRouting(validQuotaCard, nativeDetected: true);
         Expect(keptValid.Quota is not null && keptValid.Warnings.Count == 1,
             "detected native host with valid live quota keeps its own quota card untouched");
 
         var mixedCard = noisyCard with { TaskRows = modelRows };
-        var keptMixed = RoutedActivity.SanitizeCardForRouting(mixedCard, PetRoutingMode.ByModel, nativeDetected: true);
+        var keptMixed = RoutedActivity.SanitizeCardForRouting(mixedCard, nativeDetected: true);
         Expect(keptMixed.Warnings.Count == 1, "card with native active tasks keeps native warnings");
-
-        var keptByHost = RoutedActivity.SanitizeCardForRouting(noisyCard, PetRoutingMode.ByHost, nativeDetected: false);
-        Expect(keptByHost.Warnings.Count == 1 && keptByHost.Quota is not null, "ByHost never suppresses card fields");
 
         // 3. Antigravity 4 桶额度不串台到 Claude / Codex
         var agyMeters = StatusCards.Meters(DisplayProvider.Antigravity);
@@ -568,7 +556,7 @@ public static class ModelRoutingTests
             "Antigravity 3P bucket never leaks into Claude card meters");
         Expect(agyMeters.All(m => !string.IsNullOrEmpty(m.Label)), "Antigravity meters remain isolated to Antigravity");
 
-        Console.WriteLine("PASS hover card: host group headers, ByHost hiding, cross-host noise suppression, and quota isolation");
+        Console.WriteLine("PASS hover card: host group headers, native flat layout, cross-host noise suppression, and quota isolation");
     }
 
     private static void SpeechGuardDedupAndOldHostReconcile()
@@ -600,7 +588,7 @@ public static class ModelRoutingTests
             _ => null,
         };
 
-        var enqueuedOnHost = guard.TryEnqueue(obs1.Fresh[0], PetRoutingMode.ByModel, QueueOf);
+        var enqueuedOnHost = guard.TryEnqueue(obs1.Fresh[0], QueueOf);
         Expect(enqueuedOnHost && agyQueue.Count == 1 && claudeQueue.Count == 0,
             "initial event routes onto host Antigravity queue");
         var popped = agyQueue.Next(now: 10);
@@ -608,7 +596,7 @@ public static class ModelRoutingTests
 
         // 2 秒后首块 claude-opus-4-6 落盘，同一事件键切到 Claude
         var routedEvent = obs1.Fresh[0] with { Model = "claude-opus-4-6" };
-        var duplicateOnModel = guard.TryEnqueue(routedEvent, PetRoutingMode.ByModel, QueueOf);
+        var duplicateOnModel = guard.TryEnqueue(routedEvent, QueueOf);
         Expect(!duplicateOnModel && claudeQueue.Count == 0,
             "SpeechRoutingGuard blocks duplicate speech for the same event key after model switch");
 
@@ -617,7 +605,7 @@ public static class ModelRoutingTests
         Expect(obs2.Fresh.Count == 0 && obs2.Waiting.Count == 1 && obs2.Waiting[0].Model == "claude-opus-4-6",
             "SessionEventDetector preserves Model on waiting event without re-emitting Fresh");
 
-        var waitingByChar = RoutedActivity.WaitingKeysByCharacter(obs2.Waiting, PetRoutingMode.ByModel);
+        var waitingByChar = RoutedActivity.WaitingKeysByCharacter(obs2.Waiting);
         var agyWaiting = waitingByChar.TryGetValue(DisplayProvider.Antigravity, out var a)
             ? a : new HashSet<string>(StringComparer.Ordinal);
         var claudeWaiting = waitingByChar.TryGetValue(DisplayProvider.Claude, out var c)
@@ -646,53 +634,42 @@ public static class ModelRoutingTests
 
     private static void PetRoutingModePersistenceAndL10n()
     {
-        Preferences.Remove(PetRouting.PreferenceKey);
+        // PetRoutingMode 已正式退役：验证 RemoveRetiredKeys 静默清理旧键且不破坏其他偏好，同时保留 macOS 使用的 "Shown agents" 文案。
+        const string legacyKey = "PetRoutingMode";
+        const string keeperKey = "AgentIsland.test.keep";
+        Preferences.Set(legacyKey, "host");
+        Preferences.Set(keeperKey, "ok");
         Preferences.Forget();
-        Expect(DrawerStore.Shared.PetRoutingMode == PetRoutingMode.ByModel,
-            "PetRoutingMode defaults to ByModel when unset");
-
-        var changes = new List<string?>();
-        void OnChanged(object? _, System.ComponentModel.PropertyChangedEventArgs e) => changes.Add(e.PropertyName);
-        DrawerStore.Shared.PropertyChanged += OnChanged;
         try
         {
-            DrawerStore.Shared.PetRoutingMode = PetRoutingMode.ByHost;
-            Expect(changes.Contains(nameof(DrawerStore.PetRoutingMode)), "changing PetRoutingMode raises PropertyChanged");
-            Expect(Preferences.Get<string?>(PetRouting.PreferenceKey) == "host", "ByHost persists as plain string 'host'");
+            Preferences.RemoveRetiredKeys();
             Preferences.Forget();
-            Expect(DrawerStore.Shared.PetRoutingMode == PetRoutingMode.ByHost, "ByHost survives reload from disk");
-
-            DrawerStore.Shared.PetRoutingMode = PetRoutingMode.ByModel;
-            Expect(Preferences.Get<string?>(PetRouting.PreferenceKey) == "model", "ByModel persists as plain string 'model'");
-            Preferences.Forget();
-            Expect(DrawerStore.Shared.PetRoutingMode == PetRoutingMode.ByModel, "ByModel survives reload from disk");
+            Expect(!Preferences.Has(legacyKey), "RemoveRetiredKeys silently removes retired PetRoutingMode");
+            Expect(Preferences.Get<string?>(keeperKey) == "ok", "RemoveRetiredKeys preserves unrelated keys");
         }
         finally
         {
-            DrawerStore.Shared.PropertyChanged -= OnChanged;
-            Preferences.Remove(PetRouting.PreferenceKey);
+            Preferences.Remove(legacyKey);
+            Preferences.Remove(keeperKey);
             Preferences.Forget();
         }
 
-        // L10n 中英文文案校验
         var prevLang = L10n.Current;
         try
         {
             L10n.Current = L10n.Language.SimplifiedChinese;
-            Expect(L10n.Tr("Pet routing") == "宠物驱动方式", "zh Pet routing");
-            Expect(L10n.Tr("By model") == "按实际模型", "zh By model");
-            Expect(L10n.Tr("By host") == "按宿主 Agent", "zh By host");
+            Expect(L10n.Tr("Shown models") == "显示的模型", "zh Shown models");
+            Expect(L10n.Tr("Shown agents") == "显示的智能体", "zh Shown agents retained for macOS");
 
             L10n.Current = L10n.Language.English;
-            Expect(L10n.Tr("Pet routing") == "Pet routing", "en Pet routing");
-            Expect(L10n.Tr("By model") == "By model", "en By model");
-            Expect(L10n.Tr("By host") == "By host", "en By host");
+            Expect(L10n.Tr("Shown models") == "Shown models", "en Shown models");
+            Expect(L10n.Tr("Shown agents") == "Shown agents", "en Shown agents retained for macOS");
         }
         finally
         {
             L10n.Current = prevLang;
         }
 
-        Console.WriteLine("PASS persistence & L10n: PetRoutingMode defaults to ByModel, round-trips 'model'/'host', and localizes cleanly");
+        Console.WriteLine("PASS retired PetRoutingMode cleanup & L10n retention");
     }
 }

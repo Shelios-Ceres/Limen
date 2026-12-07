@@ -210,13 +210,12 @@ public static class StatusCards
         return null;
     }
 
-    /// 托盘 Tooltip 拼装：按物理 PoolId 去重（AGY 3P 最多出现一次），对齐 Remaining/Used 口径，
+    /// 托盘 Tooltip 拼装：按物理 PoolId 去重（AGY Claude/GPT 最多出现一次），对齐 Remaining/Used 口径，
     /// 并严格控制在 Windows 托盘 127 字符上限内。
     public static string BuildTrayTooltip(
         IEnumerable<(DisplayProvider Provider, StatusQuota? Quota)> visibleModels,
         ActivityState worst,
-        bool showsRemaining,
-        PetRoutingMode mode)
+        bool showsRemaining)
     {
         var seenPools = new HashSet<string>(StringComparer.Ordinal);
         var parts = new List<string>();
@@ -230,7 +229,7 @@ public static class StatusCards
                     : source.PoolId;
                 if (!seenPools.Add(dedupKey)) continue;
                 if (TrayFigure(source, showsRemaining) is not { } figure) continue;
-                var label = TrayPoolLabel(provider, source, mode);
+                var label = TrayPoolLabel(provider, source);
                 parts.Add($"{label} {figure}");
             }
         }
@@ -249,17 +248,15 @@ public static class StatusCards
         return text.Length <= 127 ? text : text[..126] + "…";
     }
 
-    private static string TrayPoolLabel(DisplayProvider provider, StatusQuotaSource source, PetRoutingMode mode) => source.PoolId switch
+    private static string TrayPoolLabel(DisplayProvider provider, StatusQuotaSource source) => source.PoolId switch
     {
-        QuotaPoolIds.AgyGemini => mode == PetRoutingMode.ByModel
-            ? "AGY Gemini"
-            : ProviderIdentity.CharacterDisplayName(DisplayProvider.Antigravity, mode),
+        QuotaPoolIds.AgyGemini => "AGY Gemini",
         QuotaPoolIds.AgyThirdParty => "AGY Claude/GPT",
         QuotaPoolIds.Claude => "Claude",
         QuotaPoolIds.Codex => "Codex",
         QuotaPoolIds.Kimi => "Kimi",
         _ => string.IsNullOrWhiteSpace(source.SourceLabel)
-            ? ProviderIdentity.CharacterDisplayName(provider, mode)
+            ? ProviderIdentity.ModelDisplayName(provider)
             : source.SourceLabel,
     };
 
@@ -342,25 +339,14 @@ public static class StatusCards
     }
 
     /// Today's and this month's tokens from the local logs, counted the way
-    /// the Token counting setting says. In ByModel mode reads the model-family
-    /// projection directly across all seven hosts (no manual Grok+Cursor sum);
-    /// in ByHost mode keeps host-bucket totals with Cursor folded into Grok.
-    public static StatusTokens? Tokens(DisplayProvider provider) =>
-        DrawerStore.Shared.PetRoutingMode == PetRoutingMode.ByModel
-            ? TokensForModel(provider)
-            : TokensForHost(provider);
+    /// the Token counting setting says. Reads the mutually exclusive model-family
+    /// projection directly across all seven hosts (signature retained for StatusCards.For
+    /// and macos/bridge compatibility).
+    public static StatusTokens? Tokens(DisplayProvider provider) => TokensForModel(provider);
 
     /// Model-family aggregated tokens across all seven hosts for one character bucket.
     public static StatusTokens? TokensForModel(DisplayProvider provider) =>
         TokensFrom(CostStore.Shared.TotalsForModel(provider.Character()), TokenCountModeStore.Shared.Mode, DateTimeOffset.Now);
-
-    /// Host-bucket tokens (Grok includes Cursor), preserved for ByHost / host views.
-    public static StatusTokens? TokensForHost(DisplayProvider provider) => provider switch
-    {
-        DisplayProvider.Grok => TokensFrom(TokenTotals.Sum(CostStore.Shared.Totals(DisplayProvider.Grok), CostStore.Shared.Totals(DisplayProvider.Cursor)),
-            TokenCountModeStore.Shared.Mode, DateTimeOffset.Now),
-        _ => TokensFrom(CostStore.Shared.Totals(provider), TokenCountModeStore.Shared.Mode, DateTimeOffset.Now),
-    };
 
     /// Counts from an earlier day or month say nothing about this one, so a
     /// figure kept across midnight or a restart shows a dash until the next

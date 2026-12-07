@@ -1,5 +1,4 @@
 using AgentIsland.Core;
-using AgentIsland.Localization;
 using AgentIsland.Model;
 using AgentIsland.Usage;
 
@@ -20,19 +19,7 @@ internal sealed partial class DrawerWindow
         {
             var now = DateTimeOffset.UtcNow;
             var monitor = ActivityMonitor.Shared;
-            var mode = DrawerStore.Shared.PetRoutingMode;
             var isOffline = monitor.IsOffline;
-            // Settings can show any provider, including one whose character is hidden.
-            var jobs = mode == PetRoutingMode.ByHost
-                ? _bots
-                    .Select(b =>
-                    {
-                        var thread = monitor.ThreadFor(b.Tool);
-                        return (Bot: b, Tool: b.Tool, State: monitor.StateFor(b.Tool), Path: thread?.TranscriptPath,
-                            Running: monitor.RunningFor(b.Tool), Prompt: thread?.PendingPrompt, TurnFailed: thread?.TurnFailed ?? false);
-                    })
-                    .ToList()
-                : null;
             // Tail reads stay off the UI thread. Working sessions are read for
             // how they work, network trouble for a prompt that may be open, and
             // finished turns for whether they ended on an error.
@@ -42,30 +29,11 @@ internal sealed partial class DrawerWindow
             var sessions = monitor.Sessions;
             // 缓存率和速度只有卡上才显示：卡关着不读日志（卡打开时 OpenCard 会立刻补读一次）。
             var cardOpen = _card.IsOpen;
-            var (evaluation, readings, presence, metricsChanged) = await Task.Run(() =>
-            {
-                RoutedEvaluation? routed = null;
-                List<PhaseReading?>? hostReadings = null;
-                if (mode == PetRoutingMode.ByModel)
-                {
-                    routed = RoutedActivity.EvaluateByModel(sessions, now, isOffline);
-                }
-                else
-                {
-                    hostReadings = jobs!
-                        .Select(job => job.Prompt ?? (job.State is ActivityState.Working or ActivityState.NetworkTrouble or ActivityState.NeedsYou
-                            && job.Path is { } path
-                            ? AgentPhaseClassifier.Classify(job.Tool, path, now)
-                            : null))
-                        .ToList();
-                }
-                return (
-                    routed,
-                    hostReadings,
-                    lookAround ? AgentPresences.Now() : null,
-                    // 缓存率和速度也在这里读（本机日志尾部，每个会话最多 5 秒一次），不占 UI 线程。
-                    cardOpen && SessionMetricsStore.Shared.Refresh(sessions));
-            });
+            var (evaluation, presence, metricsChanged) = await Task.Run(() => (
+                RoutedActivity.EvaluateByModel(sessions, now, isOffline),
+                lookAround ? AgentPresences.Now() : null,
+                // 缓存率和速度也在这里读（本机日志尾部，每个会话最多 5 秒一次），不占 UI 线程。
+                cardOpen && SessionMetricsStore.Shared.Refresh(sessions)));
             if (_closed) return;
             var seconds = _clock.Elapsed.TotalSeconds;
             var presenceChanged = false;
@@ -76,33 +44,12 @@ internal sealed partial class DrawerWindow
                 _presenceAt = seconds;
             }
             var recounted = false;
-            if (evaluation is not null)
-            {
-                _activity = evaluation.Frame;
-                _leadSessions = evaluation.LeadSessions;
-            }
-            else
-            {
-                var results = new List<(Bot Bot, AgentPhase Phase, string? Detail, int Running)>();
-                for (var i = 0; i < jobs!.Count; i++)
-                {
-                    var (bot, tool, state, _, running, _, turnFailed) = jobs[i];
-                    var reading = readings![i];
-                    var phase = AgentPhases.Combine(state, reading, turnFailed);
-                    var detail = reading is { } r && r.Phase == phase ? r.Detail : null;
-                    if (phase == AgentPhase.NetworkTrouble && detail is null && isOffline)
-                    {
-                        detail = L10n.Tr("No internet connection");
-                    }
-                    results.Add((bot, phase, detail, running));
-                }
-                _activity = new DrawerActivityFrame(results.Select(r => (r.Bot.Provider, r.Phase, r.Detail, r.Running)));
-                _leadSessions = new Dictionary<DisplayProvider, string>();
-            }
-            // ByModel 模式下动态路由宠物随会话出现/消失平滑入场与退场。
+            _activity = evaluation.Frame;
+            _leadSessions = evaluation.LeadSessions;
+            // 动态路由宠物随会话出现/消失平滑入场与退场。
             if (RosterNeedsRelayout()) Layout();
             var anyRestToggled = false;
-            var quotaInput = mode == PetRoutingMode.ByModel ? QuotaPoolInput.FromStores() : null;
+            var quotaInput = QuotaPoolInput.FromStores();
             foreach (var bot in _bots)
             {
                 var activity = _activity.ForCharacter(bot.Provider);
@@ -252,34 +199,27 @@ internal sealed partial class DrawerWindow
     }
 
     /// Why an idle character rests: every supplying host app closed or out of sight;
-    /// null while any is on screen. Under ByModel (Plan A), installed native hosts, linked
-    /// cross-host quota pool hosts (e.g. Antigravity), and active or <15m cross-host sessions
+    /// null while any is on screen. Under Plan A, installed native hosts, linked
+    /// cross-host quota pool hosts (e.g. Antigravity), and active or <15m sessions
     /// contribute their real host's presence; manually pinned models without any supplying host rest.
     /// AGENTISLAND_DEBUG_REST=1 rests every idle character.
     private AgentPresence? Away(Bot bot, DateTimeOffset now, QuotaPoolInput? quotaInput = null)
     {
         if (DebugRest) return AgentPresence.Minimized;
-        var mode = DrawerStore.Shared.PetRoutingMode;
-        Func<DisplayProvider, bool> isNativeDetected = mode == PetRoutingMode.ByModel
-            ? p => ProviderVisibilityStore.Shared.IsDetected(p.Character())
-            : ProviderVisibilityStore.Shared.IsCharacterDetected;
-        Func<DisplayProvider, bool>? hasLinkedQuotaPool = mode == PetRoutingMode.ByModel
-            ? (quotaInput is { } input
-                ? p => StatusTaskRows.HasLinkedCrossHostQuota(p, input)
-                : StatusTaskRows.HasLinkedCrossHostQuota)
-            : null;
+        Func<DisplayProvider, bool> hasLinkedQuotaPool = quotaInput is { } input
+            ? p => StatusTaskRows.HasLinkedCrossHostQuota(p, input)
+            : StatusTaskRows.HasLinkedCrossHostQuota;
         return RoutedActivity.Away(
             bot.Provider,
-            mode,
             ActivityMonitor.Shared.Sessions,
             _presence,
             now,
             hasLinkedQuotaPool,
-            isNativeDetected,
+            p => ProviderVisibilityStore.Shared.IsDetected(p.Character()),
             isModelPinned: null);
     }
 
-    /// Why a character rests, in words; under ByModel (Plan A), Closed characters with no
+    /// Why a character rests, in words; under Plan A, Closed characters with no
     /// effective supplying host show neutral "Sleeping" / "休眠中", while those backed by a
     /// closed native host, linked quota pool host, or recent cross-host session show "App closed".
     public static string RestDetail(AgentPresence rest, DisplayProvider character) =>
@@ -290,23 +230,20 @@ internal sealed partial class DrawerWindow
         DisplayProvider character,
         IReadOnlyDictionary<TriggerTool, AgentPresence>? presence)
     {
-        var mode = DrawerStore.Shared.PetRoutingMode;
-        var nativeDetected = mode == PetRoutingMode.ByModel
-            ? ProviderVisibilityStore.Shared.IsDetected(character.Character())
-            : ProviderVisibilityStore.Shared.IsCharacterDetected(character);
+        var canonical = character.Character();
+        var nativeDetected = ProviderVisibilityStore.Shared.IsDetected(canonical);
         var hasEffectiveHost = true;
-        if (mode == PetRoutingMode.ByModel && rest == AgentPresence.Closed)
+        if (rest == AgentPresence.Closed)
         {
             var quotaInput = QuotaPoolInput.FromStores();
             hasEffectiveHost = RoutedActivity.HasEffectiveHost(
-                character,
-                mode,
+                canonical,
                 ActivityMonitor.Shared.Sessions,
                 DateTimeOffset.UtcNow,
                 p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
                 p => ProviderVisibilityStore.Shared.IsDetected(p.Character()));
         }
         return RoutedActivity.RestDetail(
-            rest, character, mode, hasEffectiveHost, (mode == PetRoutingMode.ByHost || nativeDetected) && GrokBot.Installed);
+            rest, canonical, hasEffectiveHost, GrokBot.Installed, nativeDetected);
     }
 }

@@ -932,7 +932,7 @@ public static class ModelFirstStage3Tests
 
         // Uninstalled native Claude with real cross-host model Tokens (e.g. AGY ran claude-opus-5-5):
         // MUST preserve Tokens and AGY 3P pool while suppressing native warnings, note, and plan.
-        var sanitized = RoutedActivity.SanitizeCardForRouting(card, PetRoutingMode.ByModel, nativeDetected: false);
+        var sanitized = RoutedActivity.SanitizeCardForRouting(card, nativeDetected: false);
         Expect(sanitized.Tokens == realModelTokens, "SanitizeCardForRouting preserves non-zero cross-host model Tokens for uninstalled native host");
         Expect(sanitized.Warnings.Count == 0 && sanitized.Note.Count == 0 && sanitized.Plan is null,
             "SanitizeCardForRouting still strips native warnings, note, and plan");
@@ -944,7 +944,7 @@ public static class ModelFirstStage3Tests
             new TokenTotals(now, Today: 0, TodayBillable: 0, Month: 0, MonthBillable: 0),
             TokenCountMode.All,
             now);
-        var sanitizedZero = RoutedActivity.SanitizeCardForRouting(card with { Tokens = zeroTokens }, PetRoutingMode.ByModel, nativeDetected: false);
+        var sanitizedZero = RoutedActivity.SanitizeCardForRouting(card with { Tokens = zeroTokens }, nativeDetected: false);
         Expect(sanitizedZero.Tokens is null, "uninstalled host with zero model tokens keeps token row suppressed");
     }
 
@@ -958,8 +958,9 @@ public static class ModelFirstStage3Tests
             [DisplayProvider.Grok.ToString()] = new(stamp, 47_000, 36_000, 47_000, 36_000),
         };
 
+        const string legacyPetRoutingKey = "PetRoutingMode";
         var prevModelTotals = Preferences.Get<Dictionary<string, TokenTotals>>(CostStore.ModelTotalsKey);
-        var prevRouting = Preferences.Get<string?>(PetRouting.PreferenceKey);
+        var prevRouting = Preferences.Get<string?>(legacyPetRoutingKey);
         try
         {
             // 1. NativeAOT-safe source-generated JSON round-trip for CostStore.modelTotals.v1
@@ -971,25 +972,22 @@ public static class ModelFirstStage3Tests
             Expect(reloaded[DisplayProvider.Antigravity.ToString()] == payload[DisplayProvider.Antigravity.ToString()], "Antigravity model totals round-trip exactly");
             Expect(reloaded[DisplayProvider.Grok.ToString()] == payload[DisplayProvider.Grok.ToString()], "Grok model totals round-trip exactly");
 
-            // 2. Legacy settings.json "PetRoutingMode" key silently deserializes without throwing
-            Preferences.Set(PetRouting.PreferenceKey, "host");
+            // 2. Legacy settings.json "PetRoutingMode" key is tolerated on load and cleaned up by RemoveRetiredKeys
+            Preferences.Set(legacyPetRoutingKey, "host");
             Preferences.Forget();
-            Expect(DrawerStore.Shared.PetRoutingMode == PetRoutingMode.ByHost, "legacy PetRoutingMode='host' reads without error");
-
-            Preferences.Set(PetRouting.PreferenceKey, "model");
+            Expect(Preferences.Get<string?>(legacyPetRoutingKey) == "host", "legacy PetRoutingMode='host' loads without error");
+            Preferences.RemoveRetiredKeys();
             Preferences.Forget();
-            Expect(DrawerStore.Shared.PetRoutingMode == PetRoutingMode.ByModel, "legacy PetRoutingMode='model' reads without error");
-
-            Preferences.Set(PetRouting.PreferenceKey, "unknown-future-value");
-            Preferences.Forget();
-            Expect(DrawerStore.Shared.PetRoutingMode == PetRoutingMode.ByModel, "unknown PetRoutingMode falls back cleanly to ByModel");
+            Expect(!Preferences.Has(legacyPetRoutingKey), "RemoveRetiredKeys silently retires PetRoutingMode");
+            Expect(Preferences.Get<Dictionary<string, TokenTotals>>(CostStore.ModelTotalsKey) is { Count: 3 },
+                "RemoveRetiredKeys preserves CostStore.modelTotals.v1 intact");
         }
         finally
         {
             if (prevModelTotals is null) Preferences.Remove(CostStore.ModelTotalsKey);
             else Preferences.Set(CostStore.ModelTotalsKey, prevModelTotals);
-            if (prevRouting is null) Preferences.Remove(PetRouting.PreferenceKey);
-            else Preferences.Set(PetRouting.PreferenceKey, prevRouting);
+            if (prevRouting is null) Preferences.Remove(legacyPetRoutingKey);
+            else Preferences.Set(legacyPetRoutingKey, prevRouting);
             Preferences.Forget();
         }
     }

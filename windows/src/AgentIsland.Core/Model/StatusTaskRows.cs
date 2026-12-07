@@ -197,7 +197,7 @@ public sealed record QuotaPoolInput(
         var agy = AntigravityUsageStore.Shared;
         return new QuotaPoolInput(
             visibility.IsShown,
-            visibility.IsCharacterDetected,
+            p => visibility.IsDetected(p.Character()),
             usage.Claude,
             usage.ClaudeUpdatedAt,
             usage.Codex,
@@ -235,13 +235,12 @@ public static class StatusTaskRows
     public static IReadOnlyList<StatusTaskRow> Build(
         IEnumerable<ScannedSession> sessions, IReadOnlyDictionary<string, PhaseReading> phases, DateTimeOffset now, bool pixel,
         IReadOnlyDictionary<string, SessionMetrics>? metrics = null,
-        DisplayProvider? targetCharacter = null,
-        PetRoutingMode routingMode = PetRoutingMode.ByHost)
+        DisplayProvider? targetCharacter = null)
     {
         var latest = ActivityMonitor.LatestSessions(sessions).ToList();
         var canonicalTarget = targetCharacter?.Character();
         var mains = latest
-            .Select(session => Main(session, phases.TryGetValue(session.Id, out var reading) ? reading : null, now, canonicalTarget, routingMode))
+            .Select(session => Main(session, phases.TryGetValue(session.Id, out var reading) ? reading : null, now, canonicalTarget))
             .OfType<MainTask>()
             .Select(main => metrics is not null && main.Row.State == StatusTaskState.Running
                 && metrics.TryGetValue(main.Session.Id, out var own) && StatusMetrics.From(own, now) is { } shown
@@ -268,13 +267,12 @@ public static class StatusTaskRows
         var rows = new List<StatusTaskRow>();
         if (shown.Count == 0) return rows;
 
-        // ByModel 下按宿主自适应分组：
+        // Model-First 按宿主自适应分组：
         // - 多宿主并存，或单一宿主但非卡片原生直属宿主（例如 Claude 卡仅 AGY、DeepSeek 卡仅 Kimi、Grok 卡仅 Cursor）→ 启用宿主分组头并去除行内 SourceBadge；
-        // - 单一原生直属宿主（如 Gemini 仅 AGY、GPT 仅 Codex）或 ByHost 模式 → 极简平铺，无组头、无 SourceBadge。
+        // - 单一原生直属宿主（如 Gemini 仅 AGY、GPT 仅 Codex）→ 极简平铺，无组头、无 SourceBadge。
         var distinctHosts = shown.Select(tree => tree.Host).Distinct().ToList();
-        var groupByHost = routingMode == PetRoutingMode.ByModel
-            && (distinctHosts.Count >= 2
-                || (canonicalTarget is { } target && distinctHosts[0] != target));
+        var groupByHost = distinctHosts.Count >= 2
+            || (canonicalTarget is { } target && distinctHosts[0] != target);
         if (!groupByHost)
         {
             foreach (var tree in shown) rows.AddRange(tree.Rows());
@@ -353,9 +351,9 @@ public static class StatusTaskRows
     /// 主对话一行：D4，主对话一轮做完算“等你回复”；出错和做完的留 15 分钟；有未读消息的算等你。
     private static MainTask? Main(
         ScannedSession session, PhaseReading? reading, DateTimeOffset now,
-        DisplayProvider? targetCharacter, PetRoutingMode routingMode)
+        DisplayProvider? targetCharacter)
     {
-        var isCrossHost = IsCrossHostFor(session, targetCharacter, routingMode);
+        var isCrossHost = IsCrossHostFor(session, targetCharacter);
         var prompt = session.PendingPrompt ?? reading;
         var phase = AgentPhases.Combine(session.Status, prompt, session.TurnFailed);
         var ended = now - session.Modified > EndedShownFor;
@@ -398,9 +396,8 @@ public static class StatusTaskRows
         });
     }
 
-    private static bool IsCrossHostFor(ScannedSession session, DisplayProvider? targetCharacter, PetRoutingMode routingMode) =>
-        routingMode == PetRoutingMode.ByModel
-        && targetCharacter is { } target
+    private static bool IsCrossHostFor(ScannedSession session, DisplayProvider? targetCharacter) =>
+        targetCharacter is { } target
         && session.Tool.ToDisplayProvider() != target;
 
     private static MainTask Mail(ScannedSession session, bool isCrossHost)
@@ -612,25 +609,21 @@ public static class StatusTaskRows
         _ => "Working (short)",
     });
 
-    /// 眉栏额度：默认跟随当前 PetRoutingMode，支持多源自适应堆叠（方案 C）。
+    /// 眉栏额度：单轨 Model-First，支持多源自适应堆叠（含跨宿主共享池如 Antigravity Claude/GPT，原生池在前）。
     public static StatusQuota? Quota(DisplayProvider provider) =>
-        Quota(provider, DrawerStore.Shared.PetRoutingMode);
+        ResolveQuota(provider, QuotaPoolInput.FromStores());
 
-    /// 按路由模式解析单模型卡的额度池列表（ByModel 下含跨宿主共享池如 AGY 3P，原生池在前）。
-    public static StatusQuota? Quota(DisplayProvider provider, PetRoutingMode mode) =>
-        ResolveQuota(provider, mode, QuotaPoolInput.FromStores());
-
-    /// 该模型槽位当前是否存在可用的跨宿主关联额度池（例如 AGY 3P 池对应 Claude / GPT）。
+    /// 该模型槽位当前是否存在可用的跨宿主关联额度池（例如 Antigravity Claude/GPT 池对应 Claude / GPT）。
     public static bool HasLinkedCrossHostQuota(DisplayProvider provider) =>
         HasLinkedCrossHostQuota(provider, QuotaPoolInput.FromStores());
 
-    /// 纯函数：判断模型槽位是否持有有效跨宿主关联额度池（用于 ByModel 抽屉显现与不压睡判断）。
+    /// 纯函数：判断模型槽位是否持有有效跨宿主关联额度池（用于抽屉显现与供电宿主判断）。
     public static bool HasLinkedCrossHostQuota(DisplayProvider provider, QuotaPoolInput input) =>
         provider.Character() is DisplayProvider.Claude or DisplayProvider.Codex
         && BuildAgyThirdPartySource(input) is not null;
 
     /// 纯函数：按宿主可见/检测门控与独立 Stale 规则解析模型的多源额度。
-    public static StatusQuota? ResolveQuota(DisplayProvider provider, PetRoutingMode mode, QuotaPoolInput input)
+    public static StatusQuota? ResolveQuota(DisplayProvider provider, QuotaPoolInput input)
     {
         var canonical = provider.Character();
         var sources = new List<StatusQuotaSource>();
@@ -642,13 +635,13 @@ public static class StatusTaskRows
 
             case DisplayProvider.Claude:
                 if (BuildClaudeSource(input) is { } claude) sources.Add(claude);
-                if (mode == PetRoutingMode.ByModel && BuildAgyThirdPartySource(input) is { } agy3pClaude)
+                if (BuildAgyThirdPartySource(input) is { } agy3pClaude)
                     sources.Add(agy3pClaude);
                 break;
 
             case DisplayProvider.Codex:
                 if (BuildCodexSource(input) is { } codex) sources.Add(codex);
-                if (mode == PetRoutingMode.ByModel && BuildAgyThirdPartySource(input) is { } agy3pCodex)
+                if (BuildAgyThirdPartySource(input) is { } agy3pCodex)
                     sources.Add(agy3pCodex);
                 break;
 
@@ -670,8 +663,7 @@ public static class StatusTaskRows
     /// 4) 最后回退到首个有额度池（含同步中）的模型；
     /// 全员卡面板头只钉单个主池并清晰标出模型/池标签。
     public static PinnedPanelQuota? PickPinnedPanelQuota(
-        IEnumerable<(DisplayProvider Provider, bool HasActiveSession, StatusQuota? Quota)> candidates,
-        PetRoutingMode mode)
+        IEnumerable<(DisplayProvider Provider, bool HasActiveSession, StatusQuota? Quota)> candidates)
     {
         var list = candidates
             .Where(c => c.Quota is { Sources.Count: > 0 })
@@ -694,7 +686,7 @@ public static class StatusTaskRows
         var single = StatusQuota.FromSources(new[] { source });
         if (single is null) return null;
 
-        var modelName = ProviderIdentity.CharacterDisplayName(pick.Provider, mode);
+        var modelName = ProviderIdentity.ModelDisplayName(pick.Provider);
         var label = FormatPinnedLabel(modelName, source);
         return new PinnedPanelQuota(pick.Provider, single, label);
     }
@@ -897,14 +889,9 @@ public static class StatusTaskRows
         return new StatusTokens(label, $"{L10n.Tr("today")} {today}", today, L10n.TrFormat("{0} this month", month), month);
     }
 
-    /// 一个角色的 token：ByModel 下直接读取互斥模型家族桶（不再手工把 Cursor 加到 Grok 上），
-    /// ByHost 下保留 Grok 含 Cursor 的宿主口径。
+    /// 一个角色的 token：直接读取互斥模型家族桶（Cursor 已路由进对应模型家族，不重复加总）。
     public static TokenTotals? Totals(DisplayProvider character) =>
-        DrawerStore.Shared.PetRoutingMode == PetRoutingMode.ByModel
-            ? CostStore.Shared.TotalsForModel(character.Character())
-            : character == DisplayProvider.Grok
-                ? TokenTotals.Sum(CostStore.Shared.Totals(DisplayProvider.Grok), CostStore.Shared.Totals(DisplayProvider.Cursor))
-                : CostStore.Shared.Totals(character);
+        CostStore.Shared.TotalsForModel(character.Character());
 
     /// 内容 key 用：行的全部可见文字和状态，不含时间。
     public static string Key(IEnumerable<StatusTaskRow> rows)

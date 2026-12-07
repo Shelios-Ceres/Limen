@@ -126,7 +126,6 @@ internal sealed partial class DrawerWindow : Window
     private ICharacterEngine? _engine;
     private CharacterTheme _theme;
     private volatile CharacterTheme _loopTheme;
-    private PetRoutingMode _routingMode;
     private readonly SvgCanvas _svg = new();
     private readonly List<Bot> _bots = new();
     private DrawerActivityFrame _activity = new(Array.Empty<(DisplayProvider, AgentPhase, string?, int)>());
@@ -217,9 +216,8 @@ internal sealed partial class DrawerWindow : Window
         UpdateCap();
 
         _theme = _loopTheme = DrawerStore.Shared.Theme;
-        _routingMode = DrawerStore.Shared.PetRoutingMode;
         _engine = CreateEngine(_theme);
-        foreach (var provider in DisplayProviders.All)
+        foreach (var provider in DisplayProviders.All.Where(p => p.HasCharacter()))
         {
             var bot = new Bot
             {
@@ -293,7 +291,7 @@ internal sealed partial class DrawerWindow : Window
         Watch(ProviderVisibilityStore.Shared, () =>
         {
             Layout();
-            if (DrawerStore.Shared.PetRoutingMode == PetRoutingMode.ByModel) Poll();
+            Poll();
         });
         _subscriptions.Watch(DrawerStore.Shared, (_, e) => _queue.TryEnqueue(() =>
         {
@@ -302,10 +300,8 @@ internal sealed partial class DrawerWindow : Window
             ApplyLooks();
             ApplyLock();
             UpdateCap();
-            var modeChanged = _routingMode != DrawerStore.Shared.PetRoutingMode;
-            _routingMode = DrawerStore.Shared.PetRoutingMode;
             Layout();
-            if (modeChanged || e.PropertyName == DrawerStore.ModelVisibilityProperty)
+            if (e.PropertyName == DrawerStore.ModelVisibilityProperty)
             {
                 Poll();
                 RefreshCard();
@@ -339,8 +335,7 @@ internal sealed partial class DrawerWindow : Window
             if (_closed) return;
             var relayout = RosterNeedsRelayout();
             if (relayout) Layout();
-            if (relayout || (DrawerStore.Shared.PetRoutingMode == PetRoutingMode.ByModel
-                && e.PropertyName is null or "" or nameof(AntigravityUsageStore.Snapshot) or nameof(AntigravityUsageStore.ErrorCaption)))
+            if (relayout || e.PropertyName is null or "" or nameof(AntigravityUsageStore.Snapshot) or nameof(AntigravityUsageStore.ErrorCaption))
             {
                 Poll();
             }

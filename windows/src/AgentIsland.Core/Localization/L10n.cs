@@ -556,10 +556,6 @@ public static class L10n
         ["New mail"] = "有新消息",
         ["{0} new messages"] = "{0} 条新消息",
         ["Reading sessions…"] = "正在读取会话…",
-        ["Pet routing"] = "宠物驱动方式",
-        ["By model"] = "按实际模型",
-        ["By host"] = "按宿主 Agent",
-        ["Drive each character by the model running in a session, or by the host agent app"] = "按会话实际调用的模型家族驱动对应宠物，或按宿主 Agent 应用归属",
         // Model-First 阶段 3（Settings 5 页解耦 + 模型家族成本统计）。
         ["Sources"] = "来源",
         ["Model-family characters in the drawer, in your chosen order. Drag a card by its grip or use its arrows to reorder; toggle one to pin or hide it in the drawer without touching host probes."] = "抽屉里的模型家族角色，按你排好的顺序显示。拖动卡片左侧手柄或用箭头调整顺序；切换开关即可在抽屉固定或隐藏它，不会触碰未安装宿主的探针。",

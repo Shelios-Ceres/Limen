@@ -10,8 +10,7 @@ namespace AgentIsland.Tests;
 /// 2) 纯跨宿主（Claude 仅 Antigravity、DeepSeek 仅 Kimi、Grok 仅 Cursor）→ 出 1 个 HostGroupHeader、SourceBadge == null、Tally 不受干扰；
 /// 3) 多宿主并存（Claude 下 Antigravity + Claude + Cursor）→ 按组拆分、SourceBadge == null、按最紧急任务置顶与全量稳定次级排序；
 /// 4) 子任务折叠兼容（FoldAbove=5/FoldShown=4 + Error/NeedsYou 必露出）且顶层主对话无 3 条截断；
-/// 5) ByHost 模式不分组保持原平铺行为；
-/// 6) HoverCardContentKey 对宿主分组增减与重排敏感。
+/// 5) HoverCardContentKey 对宿主分组增减与重排敏感。
 public static class ModelFirstStage2Tests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 3, 14, 0, 0, TimeSpan.Zero);
@@ -24,7 +23,6 @@ public static class ModelFirstStage2Tests
             ("Pure cross-host emits one HostGroupHeader, clears SourceBadge, preserves Cursor under Grok, and keeps Tally clean", TestPureCrossHostGroupingAndTally),
             ("Multi-host grouping sorts by urgency, urgent count, active count, native priority, and enum order", TestMultiHostGroupingAndPriorityOrder),
             ("Subtask folding (FoldAbove=5/FoldShown=4, Error/NeedsYou pinned) and uncapped main conversations work inside host groups", TestSubtaskFoldingAndUncappedMainsInGroups),
-            ("ByHost mode stays flat with no HostGroupHeader or SourceBadge", TestByHostRemainsFlat),
             ("HoverCardContentKey reacts to host group header additions, removals, and reorders", TestHoverCardContentKeySensitivity),
             ("Adversarial cases: empty ByModel, Grok+Cursor split, Error tie-break determinism, and AGY 3P sanitize", TestAdversarialGroupingAndSanitize),
         };
@@ -73,7 +71,7 @@ public static class ModelFirstStage2Tests
         var agy2 = Session(TriggerTool.Antigravity, "g2", "补充单测", model: "gemini-4-neon");
         var geminiRows = StatusTaskRows.Build(
             new[] { agy1, agy2 }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Antigravity, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Antigravity);
 
         Expect(geminiRows.Count == 2, $"Gemini native-only should emit 2 flat rows (got {geminiRows.Count})");
         Expect(geminiRows.All(r => r.Kind == StatusRowKind.Task && r.IsMain), "Gemini native-only has no HostGroupHeader");
@@ -84,7 +82,7 @@ public static class ModelFirstStage2Tests
         var codex1 = Session(TriggerTool.Codex, "c1", "修复构建脚本", model: "gpt-5.4");
         var gptRows = StatusTaskRows.Build(
             new[] { codex1 }, new Dictionary<string, PhaseReading>(), Now, pixel: true,
-            targetCharacter: DisplayProvider.Codex, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Codex);
 
         Expect(gptRows.Count == 1, $"GPT native-only should emit 1 flat row (got {gptRows.Count})");
         Expect(gptRows[0].Kind == StatusRowKind.Task && gptRows[0].SourceBadge is null && !gptRows[0].IsCrossHost,
@@ -94,7 +92,7 @@ public static class ModelFirstStage2Tests
         var claude1 = Session(TriggerTool.Claude, "cl1", "重构任务列表", model: "claude-opus-4-6");
         var claudeRows = StatusTaskRows.Build(
             new[] { claude1 }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
 
         Expect(claudeRows.Count == 1 && claudeRows[0].Kind == StatusRowKind.Task && claudeRows[0].SourceBadge is null,
             "Claude native-only stays flat without header or badge");
@@ -108,7 +106,7 @@ public static class ModelFirstStage2Tests
             model: "claude-sonnet-4-6", pending: new PhaseReading(AgentPhase.Approving, "run_command", Now));
         var claudeRows = StatusTaskRows.Build(
             new[] { agyOnClaude, agyWaiting }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
 
         Expect(claudeRows.Count == 3, $"Claude pure cross-host should emit 1 header + 2 mains (got {claudeRows.Count})");
         Expect(claudeRows[0].Kind == StatusRowKind.HostGroupHeader
@@ -129,7 +127,7 @@ public static class ModelFirstStage2Tests
         var kimiOnDs = Session(TriggerTool.Kimi, "kd1", "跑 DeepSeek 推理基准", model: "deepseek-reasoner");
         var dsRows = StatusTaskRows.Build(
             new[] { kimiOnDs }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.DeepSeek, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.DeepSeek);
 
         Expect(dsRows.Count == 2
             && dsRows[0].Kind == StatusRowKind.HostGroupHeader
@@ -144,7 +142,7 @@ public static class ModelFirstStage2Tests
         var cursorOnGrok = Session(TriggerTool.Cursor, "cg1", "在 Cursor 中调试 Grok", model: "grok-4");
         var grokRows = StatusTaskRows.Build(
             new[] { cursorOnGrok }, new Dictionary<string, PhaseReading>(), Now, pixel: true,
-            targetCharacter: DisplayProvider.Grok, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Grok);
 
         Expect(grokRows.Count == 2
             && grokRows[0].Kind == StatusRowKind.HostGroupHeader
@@ -170,7 +168,7 @@ public static class ModelFirstStage2Tests
         var rows = StatusTaskRows.Build(
             new[] { claudeRun, cursorWait, agyRun, agyErr },
             new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
 
         var headers = rows.Where(r => r.Kind == StatusRowKind.HostGroupHeader).ToList();
         Expect(headers.Count == 3, $"expected 3 host group headers (got {headers.Count})");
@@ -195,7 +193,7 @@ public static class ModelFirstStage2Tests
         var clW1 = Session(TriggerTool.Claude, "cl-w1", "Claude 等 1", pending: new PhaseReading(AgentPhase.Asking, null, Now));
         var urgentTieRows = StatusTaskRows.Build(
             new[] { clW1, cuW1, cuW2 }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
         var urgentHeaders = urgentTieRows.Where(r => r.Kind == StatusRowKind.HostGroupHeader).Select(r => r.Id).ToList();
         Expect(urgentHeaders.SequenceEqual(new[] { "host:cursor", "host:claude" }),
             $"more urgent tasks wins tie at same groupRank (got {string.Join(", ", urgentHeaders)})");
@@ -206,7 +204,7 @@ public static class ModelFirstStage2Tests
         var cR1 = Session(TriggerTool.Claude, "cr1", "Claude 1");
         var activeTieRows = StatusTaskRows.Build(
             new[] { cR1, aR1, aR2 }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
         var activeHeaders = activeTieRows.Where(r => r.Kind == StatusRowKind.HostGroupHeader).Select(r => r.Id).ToList();
         Expect(activeHeaders.SequenceEqual(new[] { "host:antigravity", "host:claude" }),
             $"more active tasks wins tie when urgent counts match (got {string.Join(", ", activeHeaders)})");
@@ -215,7 +213,7 @@ public static class ModelFirstStage2Tests
         var codexR1 = Session(TriggerTool.Codex, "cx1", "Codex 1");
         var nativeTieRows = StatusTaskRows.Build(
             new[] { aR1, codexR1, cR1 }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
         var nativeHeaders = nativeTieRows.Where(r => r.Kind == StatusRowKind.HostGroupHeader).Select(r => r.Id).ToList();
         Expect(nativeHeaders.SequenceEqual(new[] { "host:claude", "host:codex", "host:antigravity" }),
             $"native host ranks first on full tie, then enum order Codex < Antigravity (got {string.Join(", ", nativeHeaders)})");
@@ -225,7 +223,7 @@ public static class ModelFirstStage2Tests
             children: new[] { Sub("sub-err", "核对接口返回", TaskNodeState.Error, 30) });
         var subErrRows = StatusTaskRows.Build(
             new[] { clW1, agySubErr }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
         var subErrHeaders = subErrRows.Where(r => r.Kind == StatusRowKind.HostGroupHeader).Select(r => r.Id).ToList();
         Expect(subErrHeaders.SequenceEqual(new[] { "host:antigravity", "host:claude" }),
             "subtask Error elevates its host group above NeedsYou group");
@@ -251,7 +249,7 @@ public static class ModelFirstStage2Tests
         var all = new[] { agyHeavy }.Concat(claudeMains).ToList();
         var rows = StatusTaskRows.Build(
             all, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
 
         // 2 个宿主组头（Antigravity 因 s5 Error 置顶，Claude 在后）
         var headers = rows.Where(r => r.Kind == StatusRowKind.HostGroupHeader).Select(r => r.Id).ToList();
@@ -270,26 +268,6 @@ public static class ModelFirstStage2Tests
         Expect(rows.All(r => r.SourceBadge is null), "no inline SourceBadge anywhere");
     }
 
-    private static void TestByHostRemainsFlat()
-    {
-        var agy = Session(TriggerTool.Antigravity, "h-agy", "AGY 任务", model: "claude-opus-4-6");
-        var claude = Session(TriggerTool.Claude, "h-cl", "Claude 任务", model: "claude-opus-4-6");
-        var cursor = Session(TriggerTool.Cursor, "h-cu", "Cursor 任务", model: "grok-4");
-
-        var multiByHost = StatusTaskRows.Build(
-            new[] { agy, claude }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByHost);
-        Expect(multiByHost.Count == 2, "ByHost emits 2 flat rows");
-        Expect(multiByHost.All(r => r.Kind == StatusRowKind.Task && r.SourceBadge is null && !r.IsCrossHost),
-            "ByHost never emits HostGroupHeader or SourceBadge");
-
-        var cursorByHost = StatusTaskRows.Build(
-            new[] { cursor }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Grok, routingMode: PetRoutingMode.ByHost);
-        Expect(cursorByHost.Count == 1 && cursorByHost[0].Kind == StatusRowKind.Task && cursorByHost[0].SourceBadge is null,
-            "ByHost keeps Grok+Cursor flat without group header");
-    }
-
     private static void TestHoverCardContentKeySensitivity()
     {
         var claudeNative = Session(TriggerTool.Claude, "k-cl", "原生任务", model: "claude-opus-4-6");
@@ -299,15 +277,15 @@ public static class ModelFirstStage2Tests
         // 1. 单一原生平铺 vs 多宿主分组（增减组头）
         var flatRows = StatusTaskRows.Build(
             new[] { claudeNative }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
         var groupedRows = StatusTaskRows.Build(
             new[] { claudeNative, agyCross }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
 
         // 2. 相同两个任务：仅组顺序互换（手动构造重排 vs 真实状态引发重排）
         var agyFirstRows = StatusTaskRows.Build(
             new[] { claudeNative, agyCrossErr }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
         var reorderedHeadersOnly = new[]
         {
             groupedRows[2], // host:antigravity
@@ -315,11 +293,6 @@ public static class ModelFirstStage2Tests
             groupedRows[0], // host:claude
             groupedRows[1], // k-cl
         };
-
-        // 3. 同一批会话：ByModel 分组 vs ByHost 平铺
-        var byHostRows = StatusTaskRows.Build(
-            new[] { claudeNative, agyCross }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByHost);
 
         string KeyFor(IReadOnlyList<StatusTaskRow> taskRows) =>
             HoverCardContentKey.Create(
@@ -330,10 +303,8 @@ public static class ModelFirstStage2Tests
         var kGrouped = KeyFor(groupedRows);
         var kAgyFirst = KeyFor(agyFirstRows);
         var kReordered = KeyFor(reorderedHeadersOnly);
-        var kByHost = KeyFor(byHostRows);
 
         Expect(kFlat != kGrouped, "HoverCardContentKey changes when host groups appear");
-        Expect(kGrouped != kByHost, "HoverCardContentKey changes between ByModel grouped and ByHost flat");
         Expect(kGrouped != kReordered, "HoverCardContentKey changes when host groups reorder");
         Expect(kGrouped != kAgyFirst, "HoverCardContentKey changes when urgency promotes a host group");
     }
@@ -343,7 +314,7 @@ public static class ModelFirstStage2Tests
         // (a) ByModel 空会话列表返回空且无组头
         var emptyRows = StatusTaskRows.Build(
             Array.Empty<ScannedSession>(), new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
         Expect(emptyRows.Count == 0, $"empty ByModel session list returns 0 rows (got {emptyRows.Count})");
 
         // (b) 同卡 Grok + Cursor 混合：拆出 host:grok（原生优先、IsCrossHost=false）与 host:cursor（IsCrossHost=true）
@@ -351,7 +322,7 @@ public static class ModelFirstStage2Tests
         var cursorPeer = Session(TriggerTool.Cursor, "cu-1", "Cursor 跨宿主任务", model: "grok-4");
         var grokMixed = StatusTaskRows.Build(
             new[] { cursorPeer, grokNative }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Grok, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Grok);
         var grokMixedHeaders = grokMixed.Where(r => r.Kind == StatusRowKind.HostGroupHeader).Select(r => r.Id).ToList();
         Expect(grokMixedHeaders.SequenceEqual(new[] { "host:grok", "host:cursor" }),
             $"Grok+Cursor split puts native Grok before Cursor on tie (got {string.Join(", ", grokMixedHeaders)})");
@@ -369,9 +340,9 @@ public static class ModelFirstStage2Tests
         var forwardInput = new[] { codexErr1, claudeErr1, agyRun1, agyErr1 };
         var reverseInput = forwardInput.Reverse().ToArray();
         var forwardRows = StatusTaskRows.Build(forwardInput, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
         var reverseRows = StatusTaskRows.Build(reverseInput, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
         var forwardHeaders = forwardRows.Where(r => r.Kind == StatusRowKind.HostGroupHeader).Select(r => r.Id).ToList();
         var reverseHeaders = reverseRows.Where(r => r.Kind == StatusRowKind.HostGroupHeader).Select(r => r.Id).ToList();
         var expectedOrder = new[] { "host:antigravity", "host:claude", "host:codex" };
@@ -394,7 +365,7 @@ public static class ModelFirstStage2Tests
 
         var pureCrossRows = StatusTaskRows.Build(
             new[] { agyRun1 }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
         Expect(pureCrossRows.All(r => r.SourceBadge is null), "pure cross-host grouped rows have null SourceBadge");
         var pureCrossCard = new StatusCard(
             DisplayProvider.Claude, "Claude", "Working", null, StatusCards.Tasks(1),
@@ -407,7 +378,7 @@ public static class ModelFirstStage2Tests
             Quota = combinedQuota,
             Warnings = new[] { "Sign in to Claude Code" },
         };
-        var sanitizedPure = RoutedActivity.SanitizeCardForRouting(pureCrossCard, PetRoutingMode.ByModel, nativeDetected: false);
+        var sanitizedPure = RoutedActivity.SanitizeCardForRouting(pureCrossCard, nativeDetected: false);
         Expect(sanitizedPure.Warnings.Count == 0 && sanitizedPure.Note.Count == 0 && sanitizedPure.Tokens is null && sanitizedPure.Plan is null,
             "uninstalled native Claude with Stage 2 grouped cross-host rows suppresses native noise");
         Expect(sanitizedPure.Quota is { Sources.Count: 1 } && sanitizedPure.Quota.Sources[0].PoolId == QuotaPoolIds.AgyThirdParty,
@@ -415,9 +386,9 @@ public static class ModelFirstStage2Tests
 
         var mixedRows = StatusTaskRows.Build(
             new[] { agyRun1, claudeErr1 }, new Dictionary<string, PhaseReading>(), Now, pixel: false,
-            targetCharacter: DisplayProvider.Claude, routingMode: PetRoutingMode.ByModel);
+            targetCharacter: DisplayProvider.Claude);
         var mixedCard = pureCrossCard with { TaskRows = mixedRows };
-        var sanitizedMixed = RoutedActivity.SanitizeCardForRouting(mixedCard, PetRoutingMode.ByModel, nativeDetected: true);
+        var sanitizedMixed = RoutedActivity.SanitizeCardForRouting(mixedCard, nativeDetected: true);
         Expect(sanitizedMixed.Warnings.Count == 1 && sanitizedMixed.Quota is { Sources.Count: 2 },
             "mixed-host card with native main task preserves native warnings and both quota pools");
     }

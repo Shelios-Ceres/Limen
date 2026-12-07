@@ -110,6 +110,7 @@ public static class Preferences
         "GrokUsageStore.lastSnapshot.v1",
         "GrokUsageFetcher.refused.v1",
         "codexAutoSwitchWhenExhausted",
+        "PetRoutingMode",
     };
 
     /// 一次性清掉已删除的额度缓存键（里面有邮箱）。确实删了东西才写盘。

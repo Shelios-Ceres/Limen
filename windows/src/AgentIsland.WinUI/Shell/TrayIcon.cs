@@ -21,6 +21,8 @@ internal sealed class TrayIcon : IDisposable
     private System.Drawing.Icon _image;
     private (string File, int Size) _imageKey;
     private readonly DispatcherQueue _queue = DispatcherQueue.GetForCurrentThread();
+    private int _updatePending;
+    private volatile bool _disposed;
 
     public TrayIcon()
     {
@@ -71,10 +73,10 @@ internal sealed class TrayIcon : IDisposable
             _queue.TryEnqueue(Reload);
             return;
         }
-        if (e.PropertyName is null or "" or nameof(DrawerStore.PetRoutingMode) or nameof(DrawerStore.Order)
+        if (e.PropertyName is null or "" or nameof(DrawerStore.Order)
             or nameof(DrawerStore.IsShown) or DrawerStore.ModelVisibilityProperty)
         {
-            _queue.TryEnqueue(Update);
+            ScheduleUpdate();
         }
     }
 
@@ -98,20 +100,20 @@ internal sealed class TrayIcon : IDisposable
         var hidden = App.Current.Drawer?.DeliberatelyHidden ?? false;
         menu.Items.Add(MenuHost.Item(L10n.Tr(hidden ? "Show drawer" : "Hide drawer"), hidden ? "\uE890" : "\uED1A",
             () => App.Current.ToggleDrawer()));
-        var mode = DrawerStore.Shared.PetRoutingMode;
         var agents = new MenuFlyoutSubItem
         {
-            Text = L10n.Tr(mode == PetRoutingMode.ByModel ? "Models" : "Agents"),
+            Text = L10n.Tr("Models"),
             Icon = MenuHost.Glyph("\uE99A"),
         };
         AutomationProperties.SetAutomationId(agents, "Tray.Agents");
-        // In the drawer's order, one per character, without the ones the user hid.
+        var visible = VisibleModels(QuotaPoolInput.FromStores(), ActivityMonitor.Shared.Sessions);
+        // In the drawer's order, one per visible model character.
         foreach (var provider in DrawerStore.Shared.Order.Where(provider => provider.HasCharacter()
-            && !(mode == PetRoutingMode.ByModel ? DrawerStore.Shared.IsModelHidden(provider) : ProviderVisibilityStore.Shared.IsHidden(provider))))
+            && visible.TryGetValue(provider, out var isShown) && isShown))
         {
             var phase = App.Current.Drawer?.PhaseOf(provider).Phase ?? AgentPhase.Idle;
             var rest = App.Current.Drawer?.RestOf(provider);
-            var item = MenuHost.Item($"{ProviderIdentity.CharacterDisplayName(provider, mode)} · {DrawerLooks.TrayMenuPhaseLabel(phase, rest)}", null,
+            var item = MenuHost.Item($"{ProviderIdentity.ModelDisplayName(provider)} · {DrawerLooks.TrayMenuPhaseLabel(phase, rest)}", null,
                 () => SettingsWindow.Open(provider));
             AutomationProperties.SetAutomationId(item, $"Tray.Agent.{provider.RawValue()}");
             agents.Items.Add(item);
@@ -126,66 +128,75 @@ internal sealed class TrayIcon : IDisposable
 
     public void Relocalize() => Update();
 
-    private void OnDataChanged(object? sender, PropertyChangedEventArgs e) => _queue.TryEnqueue(Update);
+    private void OnDataChanged(object? sender, PropertyChangedEventArgs e) => ScheduleUpdate();
 
-    private void OnRestStateChanged() => _queue.TryEnqueue(Update);
+    private void OnRestStateChanged() => ScheduleUpdate();
+
+    private void ScheduleUpdate()
+    {
+        if (_disposed || Interlocked.Exchange(ref _updatePending, 1) != 0) return;
+        if (!_queue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            Interlocked.Exchange(ref _updatePending, 0);
+            if (!_disposed) Update();
+        }))
+        {
+            Interlocked.Exchange(ref _updatePending, 0);
+        }
+    }
+
+    private static IReadOnlyDictionary<DisplayProvider, bool> VisibleModels(
+        QuotaPoolInput quotaInput,
+        IReadOnlyList<ScannedSession> sessions)
+    {
+        var store = DrawerStore.Shared;
+        var visibility = ProviderVisibilityStore.Shared;
+        var presence = App.Current.Drawer?.PresenceSnapshot() ?? new Dictionary<TriggerTool, AgentPresence>();
+        var requested = RoutedActivity.VisibleCharacters(
+            DisplayProviders.All,
+            visibility.IsShown,
+            store.IsModelHidden,
+            sessions,
+            presence,
+            DateTimeOffset.UtcNow,
+            p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
+            store.IsModelPinned);
+        return DrawerVisibility.Characters(requested);
+    }
 
     /// The tooltip carries the busiest routed state and each visible physical
     /// quota pool (deduplicated by PoolId, honoring Remaining/Used mode).
     private void Update()
     {
+        if (_disposed) return;
         var monitor = ActivityMonitor.Shared;
         var store = DrawerStore.Shared;
-        var visibility = ProviderVisibilityStore.Shared;
-        var mode = store.PetRoutingMode;
         var quotaInput = QuotaPoolInput.FromStores();
         var sessions = monitor.Sessions;
-        var requested = mode == PetRoutingMode.ByModel
-            ? RoutedActivity.VisibleCharacters(
-                DisplayProviders.All,
-                mode,
-                visibility.IsShown,
-                store.IsModelHidden,
-                sessions,
-                new Dictionary<TriggerTool, AgentPresence>(),
-                DateTimeOffset.UtcNow,
-                p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
-                store.IsModelPinned)
-            : DisplayProviders.All.ToDictionary(p => p, visibility.IsShown);
-        var visible = DrawerVisibility.Characters(requested);
+        var visible = VisibleModels(quotaInput, sessions);
 
         var worst = ActivityState.Idle;
-        if (mode == PetRoutingMode.ByModel)
+        foreach (var session in ActivityMonitor.LatestSessions(sessions))
         {
-            foreach (var session in ActivityMonitor.LatestSessions(sessions))
-            {
-                var target = ModelFamilyRouter.Route(session.Tool, session.Model, mode);
-                if (!visible.TryGetValue(target, out var isShown) || !isShown) continue;
-                if (session.Status > worst) worst = session.Status;
-            }
-        }
-        else
-        {
-            foreach (var provider in DisplayProviders.All.Where(visibility.IsShown))
-            {
-                var state = monitor.StateFor(provider.ToTriggerTool());
-                if (state > worst) worst = state;
-            }
+            var target = ModelFamilyRouter.Route(session.Tool, session.Model);
+            if (!visible.TryGetValue(target, out var isShown) || !isShown) continue;
+            if (session.Status > worst) worst = session.Status;
         }
 
         var visibleModels = new List<(DisplayProvider Provider, StatusQuota? Quota)>();
         foreach (var provider in store.Order)
         {
             if (!provider.HasCharacter() || !visible.TryGetValue(provider, out var isShown) || !isShown) continue;
-            visibleModels.Add((provider, StatusTaskRows.ResolveQuota(provider, mode, quotaInput)));
+            visibleModels.Add((provider, StatusTaskRows.ResolveQuota(provider, quotaInput)));
         }
 
         _icon.ToolTipText = StatusCards.BuildTrayTooltip(
-            visibleModels, worst, QuotaDisplayModeStore.Shared.ShowsRemaining, mode);
+            visibleModels, worst, QuotaDisplayModeStore.Shared.ShowsRemaining);
     }
 
     public void Dispose()
     {
+        _disposed = true;
         UsageStore.Shared.PropertyChanged -= OnDataChanged;
         AntigravityUsageStore.Shared.PropertyChanged -= OnDataChanged;
         KimiUsageStore.Shared.PropertyChanged -= OnDataChanged;
