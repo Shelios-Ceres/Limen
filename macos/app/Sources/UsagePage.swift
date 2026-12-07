@@ -133,26 +133,16 @@ struct UsagePage: View {
         let liveSlices = slices.filter { $0.model.dollars && $0.data.hasLiveSpend }
         let activeLiveSlices = liveSlices.filter { $0.data.tokens > 0 || !$0.data.models.isEmpty }
         let allActiveUnpriced = !activeLiveSlices.isEmpty && activeLiveSlices.allSatisfy { $0.data.allUnpriced }
-        let spendValue: String
-        if !anyLiveSpend {
-            spendValue = "—"
-        } else if allActiveUnpriced {
-            spendValue = store.t("Unpriced")
-        } else {
-            spendValue = money(spend)
-        }
+        let spendValue = !anyLiveSpend
+            ? "—"
+            : (allActiveUnpriced ? store.t("Unpriced") : money(spend))
         let tokensValue = anyFreshTokens ? compact(tokens) : "—"
         let busiestValue = busiestTokens > 0 ? (busiest?.model.name ?? "—") : "—"
-        let busiestCaption: String
-        if busiestTokens > 0 {
-            busiestCaption = store.t("{0} tokens", compact(busiestTokens))
-        } else if !anyFreshTokens && anyStale {
-            busiestCaption = store.t("Awaiting sync")
-        } else if anyLiveSpend {
-            busiestCaption = store.t("No activity yet")
-        } else {
-            busiestCaption = store.t("Not scanned yet")
-        }
+        let busiestCaption = busiestTokens > 0
+            ? store.t("{0} tokens", compact(busiestTokens))
+            : (!anyFreshTokens && anyStale
+                ? store.t("Awaiting sync")
+                : (anyLiveSpend ? store.t("No activity yet") : store.t("Not scanned yet")))
 
         HStack(alignment: .top, spacing: 10) {
             stat(store.t("Estimated cost"), spendValue, store.t("At API list prices"), kit: kit, palette: palette)
