@@ -31,6 +31,8 @@ internal sealed partial class SettingsWindow
     private Action? _switched;
     private UiMoment? _regroup;
     private UiMoment? _arrive;
+    private UiMoment? _glow;
+    private Control? _glowCard;
 
     // The Agents page's cards, each with its grip, which M10, M11 and M19 move.
     private readonly Dictionary<DisplayProvider, FrameworkElement> _cards = new();
@@ -105,6 +107,7 @@ internal sealed partial class SettingsWindow
         _regroup = null;
         _arrive?.Stop();
         _arrive = null;
+        StopGlow();
         _lift?.Stop();
         _lift = null;
         _room?.Stop();
@@ -583,6 +586,7 @@ internal sealed partial class SettingsWindow
     {
         _arrive?.Stop();
         _arrive = null;
+        StopGlow();
         _following?.Invoke();
         animate &= !Motion.ReducedMotion;
         if (_page == Page.Models)
@@ -710,16 +714,34 @@ internal sealed partial class SettingsWindow
         if (FocusManager.FindFirstFocusableElement(card) is Control control) control.Focus(FocusState.Programmatic);
     }
 
+    private void StopGlow()
+    {
+        _glow?.Stop();
+        _glow = null;
+        _glowCard?.ClearValue(Control.BackgroundProperty);
+        _glowCard = null;
+    }
+
     /// Classic's arrival glow: the card's fill from the agent's tint back to
     /// paper over 900 ms, once, so the eye lands on it.
-    private static void Glow(Control card, DisplayProvider provider)
+    private void Glow(Control card, DisplayProvider provider)
     {
+        StopGlow();
         var dark = Brand.IsDark();
         var tint = ClassicTokens.Tint(ClassicTokens.Identity(provider, dark), dark);
         var paper = ClassicTokens.Get("Paper", dark);
         var fill = new SolidColorBrush(tint);
+        _glowCard = card;
         card.Background = fill;
-        UiMoment.Play(900, t => fill.Color = Mix(tint, paper, Motion.InOut(t / 900)), () => card.ClearValue(Control.BackgroundProperty));
+        _glow = UiMoment.Play(900, t => fill.Color = Mix(tint, paper, Motion.InOut(t / 900)), () =>
+        {
+            card.ClearValue(Control.BackgroundProperty);
+            if (ReferenceEquals(_glowCard, card))
+            {
+                _glowCard = null;
+                _glow = null;
+            }
+        });
     }
 
     private static Color Mix(Color from, Color to, double share)

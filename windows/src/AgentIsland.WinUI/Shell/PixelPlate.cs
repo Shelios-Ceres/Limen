@@ -157,6 +157,7 @@ internal sealed class PixelBar : StackPanel, IQuotaBar
         {
             Children.Add(new Rectangle { Width = 2 * PixelPlate.Cell, Height = 3 * PixelPlate.Cell });
         }
+        Unloaded += (_, _) => _count?.Stop();
     }
 
     /// ratio null means the window failed to load: a faded, empty track.

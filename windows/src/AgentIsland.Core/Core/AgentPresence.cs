@@ -26,6 +26,9 @@ public static class AgentPresences
         /// A headless `kimi -p` run: no window, so never a sign that Kimi is open.
         public bool Headless { get; init; }
 
+        /// Kimi memory plugin headless worker run: excluded from AgentProcesses.Gone().
+        public bool MemoryRun { get; init; }
+
         /// 命令行里入口判定要用的几个布尔值（AgentSurfaces 读）；整行不保留。
         public AgentSurfaces.CommandTraits Traits { get; init; }
 
@@ -61,8 +64,7 @@ public static class AgentPresences
         try
         {
             // Limen 自己起的探测进程不是 agent 开着。
-            var processes = OwnProcesses.Without(Processes());
-            if (processes.Any(p => string.Equals(p.Name, GrokBot.ProcessName, StringComparison.OrdinalIgnoreCase))) GrokBot.NoteRunning();
+            var processes = ProcessSurfaceEngine.FilteredWindowsProcesses();
             return Of(processes, Windows(), id => PathOf(id) is { } path && IsConsoleImage(path));
         }
         catch
@@ -80,7 +82,6 @@ public static class AgentPresences
         try
         {
             var processes = MacProcessList();
-            if (processes.Any(p => string.Equals(p.Name, GrokBot.ProcessName, StringComparison.OrdinalIgnoreCase))) GrokBot.NoteRunning();
             var windows = MacWindowReport.Current(DateTimeOffset.UtcNow)
                 ?? processes.Select(p => new AppWindow(p.Id, false)).ToList();
             return Of(processes, windows);
@@ -102,7 +103,7 @@ public static class AgentPresences
         var wanted = new HashSet<string>(AgentProcesses.Known.Select(k => k.Name).Concat(AgentProcesses.PresenceOnly.Select(k => k.Name)),
             StringComparer.OrdinalIgnoreCase);
         var list = new List<Running>();
-        foreach (var entry in MacProcesses.Snapshot())
+        foreach (var entry in ProcessSurfaceEngine.FilteredMacProcesses())
         {
             var name = MacAgentNames.Resolve(entry.Name, entry.Path, wanted)?.Name ?? entry.Name;
             // Every process stays in the list: an agent's host chain (shell, login,
@@ -197,7 +198,7 @@ public static class AgentPresences
         {
             var wanted = AgentProcesses.Known.Select(k => k.Name).Concat(AgentProcesses.PresenceOnly.Select(k => k.Name))
                 .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            var table = MacProcesses.Snapshot();
+            var table = ProcessSurfaceEngine.FilteredMacProcesses();
             var names = new Dictionary<int, string>();
             foreach (var entry in table) names.TryAdd(entry.Id, entry.Name);
             foreach (var entry in table)
@@ -231,33 +232,18 @@ public static class AgentPresences
 
     // MARK: - The system's view
 
-    /// One process snapshot serves every reader for this long: the drawer's
-    /// presence check, the scan's "process gone" and its entry reading each
-    /// took their own (a Toolhelp snapshot plus some command lines), several
-    /// times a second together (2026-12-01). Test seam.
-    internal static TimeSpan ProcessesReuseFor { get; set; } = TimeSpan.FromSeconds(2);
-
-    private static readonly object ProcessesGate = new();
-    private static (List<Running> List, long At)? _processes;
-
-    internal static List<Running> Processes()
+    /// Delegates to ProcessSurfaceEngine's unified 2s process snapshot cache.
+    internal static TimeSpan ProcessesReuseFor
     {
-        var now = Environment.TickCount64;
-        lock (ProcessesGate)
-        {
-            if (_processes is { } known && now - known.At < (long)ProcessesReuseFor.TotalMilliseconds) return new List<Running>(known.List);
-        }
-        var list = ReadProcesses();
-        lock (ProcessesGate) _processes = (list, Environment.TickCount64);
-        return new List<Running>(list);
+        get => ProcessSurfaceEngine.ReuseFor;
+        set => ProcessSurfaceEngine.ReuseFor = value;
     }
 
-    internal static void ForgetProcesses()
-    {
-        lock (ProcessesGate) _processes = null;
-    }
+    internal static List<Running> Processes() => ProcessSurfaceEngine.RawWindowsProcesses();
 
-    private static List<Running> ReadProcesses()
+    internal static void ForgetProcesses() => ProcessSurfaceEngine.ForgetCache();
+
+    internal static List<Running> ReadProcessesRaw()
     {
         var list = new List<Running>();
         var snapshot = CreateToolhelp32Snapshot(SnapProcess, 0);
@@ -267,14 +253,41 @@ public static class AgentPresences
             var entry = new ProcessEntry { Size = (uint)Marshal.SizeOf<ProcessEntry>() };
             for (var more = Process32FirstW(snapshot, ref entry); more; more = Process32NextW(snapshot, ref entry))
             {
+                var pid = (int)entry.ProcessId;
                 var name = Path.GetFileNameWithoutExtension(entry.ExeFile);
-                // Only a name a path tells apart needs its path.
-                var path = !AgentProcesses.Known.Any(k => k.PathHint is not null && string.Equals(k.Name, name, StringComparison.OrdinalIgnoreCase)) ? null
-                    : AgentProcesses.Hosts.Contains(name) ? AgentProcesses.CommandLineOf((int)entry.ProcessId)
-                    : PathOf((int)entry.ProcessId);
-                list.Add(new Running((int)entry.ProcessId, (int)entry.ParentProcessId, name, path)
+                var isHost = AgentProcesses.Hosts.Contains(name);
+                var wantsSurface = AgentSurfaces.Wants(name)
+                    && !string.Equals(name, GrokBot.ProcessName, StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(name, "agy", StringComparison.OrdinalIgnoreCase);
+                var needsPathHint = AgentProcesses.Known.Any(k => k.PathHint is not null && string.Equals(k.Name, name, StringComparison.OrdinalIgnoreCase))
+                    || AgentProcesses.DesktopApps.Any(k => k.PathHint is not null && string.Equals(k.Name, name, StringComparison.OrdinalIgnoreCase));
+
+                string? path = null;
+                string? commandLine = null;
+                if (isHost)
                 {
-                    Headless = AgentProcesses.KimiRunOf((int)entry.ProcessId, name, path).Print,
+                    commandLine = AgentProcesses.CommandLineOf(pid);
+                    path = commandLine;
+                }
+                else if (wantsSurface)
+                {
+                    path = PathOf(pid);
+                    commandLine = AgentProcesses.CommandLineOf(pid);
+                }
+                else if (needsPathHint)
+                {
+                    path = PathOf(pid);
+                }
+
+                var kimiRun = commandLine is not null
+                    ? (AgentProcesses.MatchesKimiCli(name, path) ? AgentProcesses.KimiRunOf(commandLine) : default)
+                    : AgentProcesses.KimiRunOf(pid, name, path);
+
+                list.Add(new Running(pid, (int)entry.ParentProcessId, name, path)
+                {
+                    Headless = kimiRun.Print,
+                    MemoryRun = kimiRun.MemoryRun,
+                    Traits = commandLine is not null ? AgentSurfaces.CommandTraits.Parse(commandLine) : default,
                 });
             }
         }

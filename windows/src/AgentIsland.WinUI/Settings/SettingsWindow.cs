@@ -102,7 +102,7 @@ internal sealed partial class SettingsWindow : Window
                 hidden.Show(hidden._page);
             }
             hidden._dirty = true;
-            hidden._tick.Start();
+            hidden.SyncTick();
         }
         _shared ??= new SettingsWindow(page ?? (focus is not null ? Page.Models : null));
         // Cursor shares Grok's model-family pet slot.
@@ -124,6 +124,11 @@ internal sealed partial class SettingsWindow : Window
     private SettingsWindow(Page? page = null)
     {
         _page = page ?? ParseSavedPage(Preferences.Get<string?>(PageKey));
+        // The live parts — phases, "synced 2m ago" — move every second on Models/Sources;
+        // created before Build() so Show() can start/stop it cleanly by page.
+        _tick = DispatcherQueue.CreateTimer();
+        _tick.Interval = TimeSpan.FromSeconds(1);
+        _tick.Tick += (_, _) => Tick();
         Build();
         // The other character style brings the other look.
         PropertyChangedEventHandler drawerChanged = (_, e) =>
@@ -140,24 +145,22 @@ internal sealed partial class SettingsWindow : Window
             }
         };
         _subscriptions.Watch(DrawerStore.Shared, drawerChanged);
-        // Host detection or visibility changes rearrange the Models page and refresh Sources.
-        PropertyChangedEventHandler regroup = (_, _) => DispatcherQueue.TryEnqueue(Rearrange);
+        // Host detection or visibility changes mark dirty and rearrange Models / refresh Sources.
+        PropertyChangedEventHandler regroup = (_, _) =>
+        {
+            _dirty = true;
+            DispatcherQueue.TryEnqueue(Rearrange);
+        };
         _subscriptions.Watch(ProviderVisibilityStore.Shared, regroup);
 
         Watch(UsageStore.Shared);
         Watch(KimiUsageStore.Shared);
         Watch(AntigravityUsageStore.Shared);
         Watch(CostStore.Shared);
-        Watch(ProviderVisibilityStore.Shared);
         Watch(QuotaDisplayModeStore.Shared);
         Watch(TokenCountModeStore.Shared);
         Watch(ActivityMonitor.Shared);
-        // The live parts — phases, "synced 2m ago" — move every second;
-        // store changes rebuild the reports on the next tick.
-        _tick = DispatcherQueue.CreateTimer();
-        _tick.Interval = TimeSpan.FromSeconds(1);
-        _tick.Tick += (_, _) => Tick();
-        _tick.Start();
+        SyncTick();
 
         // Closing hides the window; its pages and their updates go until it
         // opens again.
@@ -337,6 +340,18 @@ internal sealed partial class SettingsWindow : Window
         }
     }
 
+    private void SyncTick()
+    {
+        if (_page is Page.Models or Page.Sources)
+        {
+            if (!_tick.IsRunning) _tick.Start();
+        }
+        else if (_tick.IsRunning)
+        {
+            _tick.Stop();
+        }
+    }
+
     private void Show(Page page, bool keepOffset = false)
     {
         CloseToolTips();
@@ -344,6 +359,7 @@ internal sealed partial class SettingsWindow : Window
         _regroup = null;
         _arrive?.Stop();
         _arrive = null;
+        StopGlow();
         _lift?.Stop();
         _lift = null;
         _room?.Stop();
@@ -376,6 +392,7 @@ internal sealed partial class SettingsWindow : Window
         _body = body;
         SetPage(_scroll, body);
         if (!keepOffset) _scroll.ChangeView(null, 0, null, disableAnimation: true);
+        SyncTick();
     }
 
     /// Tooltips open in popups of their own and outlive their controls: a

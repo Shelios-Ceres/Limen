@@ -8,16 +8,11 @@ public static class GrokBot
 {
     public const string ProcessName = "Grok Bot";
 
-    private static volatile bool _seen;
-
-    /// Test seam: isolates Grok Bot detection from prior process-wide _seen or host disk installs.
+    /// Test seam: isolates Grok Bot detection from live process table or host disk installs.
     internal static bool? InstalledOverride { get; set; }
 
-    /// Installed per user or for all users; a file-exists check, nothing read.
-    public static bool Installed => InstalledOverride ?? IsInstalled(_seen, File.Exists);
-
-    /// A process seen running counts as installed wherever it lives.
-    internal static void NoteRunning() => _seen = true;
+    /// Stateless real-time check: running in current ProcessSurfaceEngine snapshot or executable on disk.
+    public static bool Installed => InstalledOverride ?? IsInstalled(ProcessSurfaceEngine.IsGrokBotRunningNow(), File.Exists);
 
     internal static bool IsInstalled(bool seenRunning, Func<string, bool> exists) =>
         seenRunning || Executables().Any(exists);

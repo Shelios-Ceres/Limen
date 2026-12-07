@@ -75,7 +75,7 @@ public sealed partial class App : Application
         Program.AnswerRelaunches(RevealDrawer);
 
         ActivityMonitor.Shared.Start();
-        UsageStore.Shared.StartAutoRefresh();
+        QuotaCoordinator.Shared.StartAutoRefresh();
         CostStore.Shared.StartAutoRefresh();
         FollowSystemTheme();
 

@@ -1,7 +1,9 @@
 using System.Text;
 using System.Text.Json;
+using AgentIsland.Connectors;
 using AgentIsland.Core;
 using AgentIsland.Cost;
+using AgentIsland.Model;
 using AgentIsland.Usage;
 
 namespace AgentIsland.Bridge;
@@ -318,16 +320,11 @@ public static class BridgeApi
         }
     }
 
-    private static IEnumerable<(string Name, Func<int, List<TokenEvent>> Scan)> Readers()
-    {
-        yield return ("claude", ClaudeLogReader.Scan);
-        yield return ("codex", CodexLogReader.Scan);
-        yield return ("antigravity", AntigravityLogReader.Scan);
-        yield return ("grok", GrokLogReader.Scan);
-        yield return ("cursor", CursorLogReader.Scan);
-        yield return ("kimi", KimiLogReader.Scan);
-        yield return ("deepseek", DeepSeekLogReader.Scan);
-    }
+    private static IEnumerable<(string Name, Func<int, List<TokenEvent>> Scan)> Readers() =>
+        HostRegistry.LedgerSources.Select(source => (
+            source.HostId.RawValue(),
+            (Func<int, List<TokenEvent>>)(days =>
+                source.Scan(days, new LedgerScanContext(false, false)).Events.ToList())));
 
     private static void WriteQuota(Utf8JsonWriter json, string name, Func<Task<AppUsage>> fetch)
     {

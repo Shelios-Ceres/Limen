@@ -17,34 +17,59 @@ namespace AgentIsland.Cost;
 /// (never the top-level, which would double count), and a turn with no
 /// modelUsage falls back to a single "grok" event.
 ///
-/// Unlike the Claude/Codex readers this does NOT route through LogParseCache:
-/// that cache's on-disk row (EventDto) has no cost column, so a warm-cache poll
-/// would silently drop Grok's self-reported dollars. Correctness for the
-/// gold-mine provider outweighs the re-parse; usage lines are tiny and the
-/// non-usage bulk is skipped by a cheap substring guard before any JSON parse.
+/// Incremental parse memoization goes through grok-parse-cache.v1.json via
+/// LogParseCache (which persists SelfReportedCostUSD and ResponseKey so warm
+/// polls preserve exact xAI dollar figures and cross-file prompt_id|model dedup).
 public static class GrokLogReader
 {
+    internal const string CacheFileName = "grok-parse-cache.v1.json";
     private const string FallbackModel = "grok";
 
-    public static List<TokenEvent> Scan(int lookbackDays)
+    private static readonly object CacheGate = new();
+    private static string? _cacheDir;
+    private static LogParseCache? _cache;
+
+    private static LogParseCache CurrentCache()
+    {
+        var dir = IslandPaths.CacheDir;
+        lock (CacheGate)
+        {
+            if (_cache is null || !string.Equals(_cacheDir, dir, StringComparison.OrdinalIgnoreCase))
+            {
+                _cacheDir = dir;
+                _cache = new LogParseCache(TriggerTool.Grok, CacheFileName, dir);
+            }
+            return _cache;
+        }
+    }
+
+    public static List<TokenEvent> Scan(int lookbackDays) => Scan(lookbackDays, CurrentCache());
+
+    internal static List<TokenEvent> Scan(int lookbackDays, LogParseCache cache)
     {
         var cutoff = DateTimeOffset.Now.AddDays(-lookbackDays);
         var root = IslandPaths.GrokSessionsRoot;
         if (!Directory.Exists(root)) return new List<TokenEvent>();
 
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var output = new List<TokenEvent>();
         // Same recursive, race-tolerant walk the session picker uses; the tree
         // is <cwd>\<uuid>\updates.jsonl.
-        foreach (var path in SessionScanner.SafeEnumerateFiles(root, "updates.jsonl"))
+        var files = SessionScanner.SafeEnumerateFiles(root, "updates.jsonl");
+        var events = cache.Walk(files, cutoff, ParseFileEvents);
+        return Deduplicate(events, cutoff);
+    }
+
+    internal static List<TokenEvent> ParseFileEvents(string path) =>
+        ParseFile(path).ConvertAll(item => item.Event);
+
+    internal static List<TokenEvent> Deduplicate(IEnumerable<TokenEvent> events, DateTimeOffset cutoff)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var output = new List<TokenEvent>();
+        foreach (var tokenEvent in events)
         {
-            if (SessionScanner.Mtime(path) < cutoff) continue;
-            foreach (var (tokenEvent, dedupKey) in ParseFile(path))
-            {
-                if (tokenEvent.Timestamp < cutoff) continue;
-                if (dedupKey is not null && !seen.Add(dedupKey)) continue;
-                output.Add(tokenEvent);
-            }
+            if (tokenEvent.Timestamp < cutoff) continue;
+            if (tokenEvent.ResponseKey is { Length: > 0 } key && !seen.Add(key)) continue;
+            output.Add(tokenEvent);
         }
         return output;
     }
@@ -116,6 +141,9 @@ public static class GrokLogReader
 
         output.Add((new TokenEvent(
             TriggerTool.Grok, timestamp, model,
-            input, outputTokens, cacheCreation, cachedRead, cost), dedupKey));
+            input, outputTokens, cacheCreation, cachedRead, cost)
+        {
+            ResponseKey = dedupKey,
+        }, dedupKey));
     }
 }

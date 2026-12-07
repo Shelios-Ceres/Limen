@@ -14,7 +14,8 @@ public sealed class LogParseCache
         long Ts, string Model, long In, long Out, long Cc, long Cr,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ResponseKey = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IsFinalUsage = false,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long Cc1h = 0)
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long Cc1h = 0,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] double? SelfReportedCostUSD = null)
     {
         // A year of events names a handful of models: one string each, not
         // one per event, for as long as the cache holds them.
@@ -130,7 +131,8 @@ public sealed class LogParseCache
         dto.In,
         dto.Out,
         dto.Cc,
-        dto.Cr)
+        dto.Cr,
+        dto.SelfReportedCostUSD)
     {
         ResponseKey = dto.ResponseKey,
         IsFinalUsage = dto.IsFinalUsage,
@@ -146,7 +148,8 @@ public sealed class LogParseCache
         tokenEvent.CacheReadTokens,
         tokenEvent.ResponseKey,
         tokenEvent.IsFinalUsage,
-        tokenEvent.CacheCreation1hTokens);
+        tokenEvent.CacheCreation1hTokens,
+        tokenEvent.SelfReportedCostUSD);
 
     private void Load()
     {

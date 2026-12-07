@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
+using AgentIsland.Connectors;
 using AgentIsland.Core;
 using AgentIsland.Usage;
 
@@ -70,9 +71,11 @@ public sealed class ProviderVisibilityStore : INotifyPropertyChanged
     public void RedetectGuests()
     {
         var changed = false;
-        foreach (var provider in DisplayProviders.Guests)
+        foreach (var connector in HostRegistry.All)
         {
-            var detected = Probe(provider);
+            if (!connector.Descriptor.ReprobePeriodically) continue;
+            var provider = connector.Descriptor.HostId.ToDisplayProvider();
+            var detected = connector.InstallationProbe?.IsDetected() ?? false;
             if (_detected.TryGetValue(provider, out var known) && known == detected) continue;
             _detected[provider] = detected;
             changed = true;
@@ -80,23 +83,8 @@ public sealed class ProviderVisibilityStore : INotifyPropertyChanged
         if (changed) Raise();
     }
 
-    internal static bool Probe(DisplayProvider provider) => provider switch
-    {
-        DisplayProvider.Claude => IslandPaths.ClaudeConfigRoots.Any(Directory.Exists)
-            || IslandPaths.ClaudeProjectRoots.Any(Directory.Exists),
-        DisplayProvider.Codex => Directory.Exists(IslandPaths.CodexHome),
-        // 只看文件或目录在不在，不读内容。
-        // Antigravity：运行过 agy 或 IDE 就会建数据目录。
-        DisplayProvider.Antigravity => AntigravityCredentials.Detected,
-        // Grok：会话目录、auth.json 或 Grok Bot 安装路径在不在。
-        DisplayProvider.Grok => DetectGrok(Directory.Exists, File.Exists, GrokBot.Installed),
-        // Cursor：编辑器状态库在不在。
-        DisplayProvider.Cursor => File.Exists(IslandPaths.CursorStateDb),
-        // Kimi Code 和 DeepSeek 首次使用时会写会话目录。
-        DisplayProvider.Kimi => Directory.Exists(IslandPaths.KimiSessionsRoot) || Directory.Exists(IslandPaths.KimiWorkSessionsRoot),
-        DisplayProvider.DeepSeek => Directory.Exists(IslandPaths.DeepSeekSessionsRoot),
-        _ => false,
-    };
+    internal static bool Probe(DisplayProvider provider) =>
+        HostRegistry.For(provider).InstallationProbe?.IsDetected() ?? false;
 
     internal static bool DetectGrok(Func<string, bool> dirExists, Func<string, bool> fileExists, bool botInstalled) =>
         dirExists(IslandPaths.GrokSessionsRoot) || fileExists(IslandPaths.GrokAuthFilePath) || botInstalled;

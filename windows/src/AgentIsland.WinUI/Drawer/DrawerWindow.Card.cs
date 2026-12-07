@@ -62,16 +62,24 @@ internal sealed partial class DrawerWindow
     }
 
     /// 卡上显示的：任务列表、多源紧凑额度、警告和 token。应用不在时头部右侧写它为什么不在。
-    private StatusCard CardFor(Bot bot, CharacterTheme theme)
+    /// 直接构造 StatusCard，跳过不再渲染的 StatusCards.Meters / CardNotes / Plan 浪费计算。
+    private StatusCard CardFor(Bot bot, CharacterTheme theme, QuotaPoolInput quotaInput)
     {
-        var card = StatusCards.For(bot.Provider, bot.Phase, bot.Detail, bot.Running) with
+        var card = new StatusCard(
+            bot.Provider,
+            ProviderIdentity.ModelDisplayName(bot.Provider),
+            DrawerLooks.PhaseLabel(bot.Phase),
+            bot.Detail,
+            StatusCards.Tasks(bot.Running),
+            Array.Empty<StatusMeter>(),
+            StatusCards.TokensForModel(bot.Provider),
+            Array.Empty<StatusPhrase>())
         {
-            Name = ProviderIdentity.ModelDisplayName(bot.Provider),
             TaskRows = TasksFor(bot, theme),
-            Quota = StatusTaskRows.Quota(bot.Provider),
+            Quota = StatusTaskRows.ResolveQuota(bot.Provider, quotaInput),
             Loading = !ActivityMonitor.Shared.HasScanned,
             Warnings = AgentReports.Warnings(bot.Provider),
-            Away = bot.Rest is { } rest ? RestDetail(rest, bot.Provider, _presence) : null,
+            Away = bot.Rest is { } rest ? RestDetail(rest, bot.Provider, quotaInput) : null,
         };
         return RoutedActivity.SanitizeCardForRouting(
             card, ProviderVisibilityStore.Shared.IsDetected(bot.Provider.Character()));
@@ -119,8 +127,9 @@ internal sealed partial class DrawerWindow
         var dark = Brand.IsDark();
         var pixel = _theme == CharacterTheme.Pixel;
         var bots = Ordered(_bots.Where(b => b.Visible && (_cardBot is null || b == _cardBot))).ToList();
+        var quotaInput = QuotaPoolInput.FromStores();
         var sections = bots
-            .Select(b => (CardFor(b, _theme), Brand.Readable(SwatchOf(b), dark)))
+            .Select(b => (CardFor(b, _theme, quotaInput), Brand.Readable(SwatchOf(b), dark)))
             .ToList();
         var height = WindowHeightDip(_bots.Count(b => b.Visible));
         var anchor = _cardBot?.Bounds ?? new Rect(InnerInset, height / 2 - BotSize / 2, BotSize, BotSize);

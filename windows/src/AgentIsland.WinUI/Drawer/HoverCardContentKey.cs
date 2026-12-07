@@ -57,7 +57,7 @@ internal static class HoverCardContentKey
         Add(sections.Count);
         foreach (var (card, swatch) in sections)
         {
-            Add(card.Provider); Add(swatch); Add(card.Name); Add(card.Plan);
+            Add(card.Provider); Add(swatch); Add(card.Name);
             Add(card.Away); Add(card.Loading);
             Add(StatusTaskRows.Key(card.TaskRows));
             Quota(card.Quota);

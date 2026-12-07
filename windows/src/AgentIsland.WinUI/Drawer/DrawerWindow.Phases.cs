@@ -46,10 +46,11 @@ internal sealed partial class DrawerWindow
             var recounted = false;
             _activity = evaluation.Frame;
             _leadSessions = evaluation.LeadSessions;
-            // 动态路由宠物随会话出现/消失平滑入场与退场。
-            if (RosterNeedsRelayout()) Layout();
-            var anyRestToggled = false;
+            // 单次构建 QuotaPoolInput 复用给 RosterNeedsRelayout / Layout / Away，避免每 500ms 重复构建。
             var quotaInput = QuotaPoolInput.FromStores();
+            // 动态路由宠物随会话出现/消失平滑入场与退场。
+            if (RosterNeedsRelayout(quotaInput)) Layout(quotaInput);
+            var anyRestToggled = false;
             foreach (var bot in _bots)
             {
                 var activity = _activity.ForCharacter(bot.Provider);
@@ -206,15 +207,13 @@ internal sealed partial class DrawerWindow
     private AgentPresence? Away(Bot bot, DateTimeOffset now, QuotaPoolInput? quotaInput = null)
     {
         if (DebugRest) return AgentPresence.Minimized;
-        Func<DisplayProvider, bool> hasLinkedQuotaPool = quotaInput is { } input
-            ? p => StatusTaskRows.HasLinkedCrossHostQuota(p, input)
-            : StatusTaskRows.HasLinkedCrossHostQuota;
+        var input = quotaInput ?? QuotaPoolInput.FromStores();
         return RoutedActivity.Away(
             bot.Provider,
             ActivityMonitor.Shared.Sessions,
             _presence,
             now,
-            hasLinkedQuotaPool,
+            p => StatusTaskRows.SupplyingCrossHostTools(p, input),
             p => ProviderVisibilityStore.Shared.IsDetected(p.Character()),
             isModelPinned: null);
     }
@@ -223,24 +222,24 @@ internal sealed partial class DrawerWindow
     /// effective supplying host show neutral "Sleeping" / "休眠中", while those backed by a
     /// closed native host, linked quota pool host, or recent cross-host session show "App closed".
     public static string RestDetail(AgentPresence rest, DisplayProvider character) =>
-        RestDetail(rest, character, App.Current.Drawer?.PresenceSnapshot());
+        RestDetail(rest, character, quotaInput: null);
 
     internal static string RestDetail(
         AgentPresence rest,
         DisplayProvider character,
-        IReadOnlyDictionary<TriggerTool, AgentPresence>? presence)
+        QuotaPoolInput? quotaInput)
     {
         var canonical = character.Character();
         var nativeDetected = ProviderVisibilityStore.Shared.IsDetected(canonical);
         var hasEffectiveHost = true;
         if (rest == AgentPresence.Closed)
         {
-            var quotaInput = QuotaPoolInput.FromStores();
+            var input = quotaInput ?? QuotaPoolInput.FromStores();
             hasEffectiveHost = RoutedActivity.HasEffectiveHost(
                 canonical,
                 ActivityMonitor.Shared.Sessions,
                 DateTimeOffset.UtcNow,
-                p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
+                p => StatusTaskRows.SupplyingCrossHostTools(p, input),
                 p => ProviderVisibilityStore.Shared.IsDetected(p.Character()));
         }
         return RoutedActivity.RestDetail(

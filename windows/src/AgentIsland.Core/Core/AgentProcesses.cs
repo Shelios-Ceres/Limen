@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 
 namespace AgentIsland.Core;
@@ -57,49 +56,9 @@ internal static class AgentProcesses
         (TriggerTool.Kimi, "Kimi", @"Kimi.app\Contents\MacOS\Kimi"),
     };
 
-    /// The agents whose desktop app (DesktopApps) has no process left. A
-    /// desktop-hosted session in a state of work is abandoned then, as a CLI's
-    /// is when its process is gone. An unreadable path counts as alive.
-    public static IReadOnlySet<TriggerTool> DesktopGone()
-    {
-        if (OperatingSystem.IsMacOS()) return DesktopGoneOnMac();
-        if (!OperatingSystem.IsWindows()) return new HashSet<TriggerTool>();
-        try
-        {
-            var running = new List<(string Name, string? Path)>();
-            foreach (var process in Process.GetProcesses())
-            {
-                using (process)
-                {
-                    var name = process.ProcessName;
-                    if (!DesktopApps.Any(k => string.Equals(k.Name, name, StringComparison.OrdinalIgnoreCase))) continue;
-                    running.Add((name, PathOf(process)));
-                }
-            }
-            return DesktopGone(running);
-        }
-        catch
-        {
-            return new HashSet<TriggerTool>();
-        }
-    }
-
-    [System.Runtime.Versioning.SupportedOSPlatform("macos")]
-    private static IReadOnlySet<TriggerTool> DesktopGoneOnMac()
-    {
-        try
-        {
-            var running = MacProcesses.Snapshot()
-                .Where(entry => DesktopApps.Any(k => string.Equals(k.Name, entry.Name, StringComparison.OrdinalIgnoreCase)))
-                .Select(entry => (entry.Name, entry.Path))
-                .ToList();
-            return DesktopGone(running);
-        }
-        catch
-        {
-            return new HashSet<TriggerTool>();
-        }
-    }
+    /// The agents whose desktop app (DesktopApps) has no process left.
+    /// Delegates to ProcessSurfaceEngine's unified 2s process snapshot.
+    public static IReadOnlySet<TriggerTool> DesktopGone() => ProcessSurfaceEngine.ReadDesktopGone();
 
     internal static IReadOnlySet<TriggerTool> DesktopGone(IEnumerable<(string Name, string? Path)> running)
     {
@@ -117,64 +76,12 @@ internal static class AgentProcesses
     /// Runtimes that run an agent as a script: their own path says nothing.
     internal static readonly HashSet<string> Hosts = new(StringComparer.OrdinalIgnoreCase) { "node", "bun" };
 
-    public static IReadOnlySet<TriggerTool> Gone()
-    {
-        if (OperatingSystem.IsMacOS()) return GoneOnMac();
-        if (!OperatingSystem.IsWindows()) return new HashSet<TriggerTool>();
-        try
-        {
-            var running = new List<(int Id, string Name, string? Path)>();
-            // Limen 自己起的探测进程不算 agent 还活着。
-            var own = OwnProcesses.Excluded(AgentPresences.Processes);
-            foreach (var process in Process.GetProcesses())
-            {
-                using (process)
-                {
-                    var name = process.ProcessName;
-                    var known = Known.FirstOrDefault(k => string.Equals(k.Name, name, StringComparison.OrdinalIgnoreCase));
-                    if (known.Name is null) continue;
-                    var path = known.PathHint is null ? null : Hosts.Contains(name) ? CommandLineOf(process.Id) : PathOf(process);
-                    // The memory plugin's headless runs are not Kimi being open.
-                    if (KimiRunOf(process.Id, name, path).MemoryRun) continue;
-                    running.Add((process.Id, name, path));
-                }
-            }
-            return Gone(running, own);
-        }
-        catch
-        {
-            return new HashSet<TriggerTool>();
-        }
-    }
+    /// Delegates to ProcessSurfaceEngine's unified 2s process snapshot (already filtered by OwnProcesses).
+    public static IReadOnlySet<TriggerTool> Gone() => ProcessSurfaceEngine.ReadGone();
 
     /// 去掉 excluded（Limen 自己起的进程和它们的子孙）之后，还有没有 agent 的进程。
     internal static IReadOnlySet<TriggerTool> Gone(IEnumerable<(int Id, string Name, string? Path)> running, IReadOnlySet<int> excluded) =>
         Gone(running.Where(p => !excluded.Contains(p.Id)).Select(p => (p.Name, p.Path)));
-
-    [System.Runtime.Versioning.SupportedOSPlatform("macos")]
-    private static IReadOnlySet<TriggerTool> GoneOnMac()
-    {
-        try
-        {
-            var running = new List<(string Name, string? Path)>();
-            var wanted = Known.Select(k => k.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            foreach (var entry in MacProcesses.Snapshot())
-            {
-                if (MacAgentNames.Resolve(entry.Name, entry.Path, wanted) is not { } match) continue;
-                var name = match.Name;
-                var known = Known.First(k => string.Equals(k.Name, name, StringComparison.OrdinalIgnoreCase));
-                var path = known.PathHint is null ? null : Hosts.Contains(name) ? CommandLineOf(entry.Id) : entry.Path;
-                // The memory plugin's headless runs are not Kimi being open.
-                if (KimiRunOf(entry.Id, name, path).MemoryRun) continue;
-                running.Add((name, path));
-            }
-            return Gone(running);
-        }
-        catch
-        {
-            return new HashSet<TriggerTool>();
-        }
-    }
 
     /// The memory plugin's headless runs are left out first: they keep no
     /// session of the user's alive.
@@ -201,14 +108,18 @@ internal static class AgentProcesses
     /// hold the user's own memory text.
     internal readonly record struct KimiRun(bool Print, bool MemoryRun);
 
+    internal static bool MatchesKimiCli(string name, string? path)
+    {
+        if (path is null) return false;
+        var known = Known.FirstOrDefault(k => k.Tool == TriggerTool.Kimi && k.PathHint is not null);
+        return Matches(known, name, path);
+    }
+
     /// Read only for a process that already matched the Kimi entry's path
     /// hint; a line that can't be read says nothing, so the process counts as
     /// it did before.
-    internal static KimiRun KimiRunOf(int id, string name, string? path)
-    {
-        var known = Known.FirstOrDefault(k => k.Tool == TriggerTool.Kimi && k.PathHint is not null);
-        return !Matches(known, name, path) || path is null ? default : KimiRunOf(CommandLineOf(id));
-    }
+    internal static KimiRun KimiRunOf(int id, string name, string? path) =>
+        !MatchesKimiCli(name, path) ? default : KimiRunOf(CommandLineOf(id));
 
     internal static KimiRun KimiRunOf(string? commandLine)
     {
@@ -322,16 +233,4 @@ internal static class AgentProcesses
 
     [DllImport("ntdll.dll")]
     private static extern int NtQueryInformationProcess(IntPtr process, int informationClass, IntPtr information, int length, out int returned);
-
-    private static string? PathOf(Process process)
-    {
-        try
-        {
-            return process.MainModule?.FileName;
-        }
-        catch
-        {
-            return null;
-        }
-    }
 }

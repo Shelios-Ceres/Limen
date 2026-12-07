@@ -1,4 +1,5 @@
 using System.Globalization;
+using AgentIsland.Connectors;
 using AgentIsland.Core;
 using AgentIsland.Cost;
 using AgentIsland.Localization;
@@ -167,26 +168,11 @@ public static class StatusCards
         return new StatusTasks(L10n.Tr("Tasks"), L10n.TrFormat("{0} running", count), count);
     }
 
-    /// Quota windows in the user's Used/Remaining mode: the bar fills with
-    /// the shown share, the warning tint follows actual use.
-    public static IReadOnlyList<StatusMeter> Meters(DisplayProvider provider)
-    {
-        var usage = ProviderUsage.For(provider);
-        var remaining = QuotaDisplayModeStore.Shared.ShowsRemaining;
-        var now = DateTimeOffset.Now;
-        StatusMeter Meter(WindowUsage window, string label) => MeterFor(window, L10n.Tr(label), remaining, now, AwaitingText(provider));
-        return provider switch
-        {
-            DisplayProvider.Claude => new[] { Meter(usage.FiveHour, "5h"), Meter(usage.Weekly, "Week") },
-            DisplayProvider.Codex when usage.SecondaryMissing => new[] { Meter(usage.FiveHour, "Week") },
-            DisplayProvider.Codex => new[] { Meter(usage.FiveHour, "5h"), Meter(usage.Weekly, "Week") },
-            DisplayProvider.Kimi => KimiMeters(Meter),
-            DisplayProvider.Antigravity => AntigravityMeters(Meter),
-            // 没有官方额度：卡片只显示阶段和本地 token。
-            DisplayProvider.Grok or DisplayProvider.Cursor or DisplayProvider.DeepSeek => Array.Empty<StatusMeter>(),
-            _ => new[] { Meter(usage.FiveHour, "Week") },
-        };
-    }
+    /// Quota windows in the user's Used/Remaining mode: delegates to HostRegistry's
+    /// IQuotaSource so providers without official quotas yield an empty list.
+    public static IReadOnlyList<StatusMeter> Meters(DisplayProvider provider) =>
+        HostRegistry.For(provider).QuotaSource?.Meters(DateTimeOffset.Now, QuotaDisplayModeStore.Shared.ShowsRemaining)
+        ?? Array.Empty<StatusMeter>();
 
     /// 托盘提示里的用量：卡上第一条额度线的展示百分比（遵循 QuotaDisplayModeStore 剩余/已用口径）。
     public static string? TrayFigure(IReadOnlyList<StatusMeter> meters)
@@ -265,7 +251,7 @@ public static class StatusCards
     /// that never loaded or has reset awaits a fresh reading.
     /// 窗口等新读数时的说法：Codex 的读数只在用过 Codex 之后才会更新，要这样告诉用户。
     internal static string AwaitingText(DisplayProvider provider) =>
-        provider == DisplayProvider.Codex ? L10n.Tr("Updates after you next use Codex") : L10n.Tr("Awaiting sync");
+        HostRegistry.For(provider).QuotaSource?.AwaitingText ?? L10n.Tr("Awaiting sync");
 
     internal static StatusMeter MeterFor(WindowUsage window, string label, bool showsRemaining, DateTimeOffset now, string? awaitingText = null)
     {
@@ -283,59 +269,6 @@ public static class StatusCards
             shown / 100,
             current.UsedPercent,
             resets);
-    }
-
-    /// Every window Kimi Code's plan reports: 5 hours, the week, the month.
-    private static IReadOnlyList<StatusMeter> KimiMeters(Func<WindowUsage, string, StatusMeter> meter)
-    {
-        var store = KimiUsageStore.Shared;
-        if (store.Snapshot is not { } snapshot)
-        {
-            return store.ErrorCaption is null
-                ? Array.Empty<StatusMeter>()
-                : new[] { meter(new WindowUsage(0, null, store.ErrorCaption), "Month") };
-        }
-        var meters = new List<StatusMeter>();
-        // A calendar month has no fixed length.
-        void Add(KimiQuotaWindow? window, string label, double? period)
-        {
-            if (window is { } w) meters.Add(meter(new WindowUsage(w.UsedPercent, w.ResetAt, store.ErrorCaption, period)
-            {
-                Kept = store.ErrorCaption is not null,
-                Observed = true,
-            }, label));
-        }
-        Add(snapshot.FiveHour, "5h", 5 * 3600);
-        Add(snapshot.Weekly, "Week", 7 * 86400);
-        Add(snapshot.Month, "Month", null);
-        return meters;
-    }
-
-    /// Antigravity 4 桶额度：主展示 Gemini 5h 与周窗口（供 HoverCard 紧凑额度识别），
-    /// 随后在 Settings / Usage 页展示 3P 池（Claude / GPT）5h 与周窗口。
-    private static IReadOnlyList<StatusMeter> AntigravityMeters(Func<WindowUsage, string, StatusMeter> meter)
-    {
-        var store = AntigravityUsageStore.Shared;
-        if (store.Snapshot is not { } snapshot)
-        {
-            return store.ErrorCaption is null
-                ? Array.Empty<StatusMeter>()
-                : new[] { meter(new WindowUsage(0, null, store.ErrorCaption), "5h") };
-        }
-        var meters = new List<StatusMeter>();
-        void Add(AntigravityQuotaBucket? bucket, string label, double period)
-        {
-            if (bucket is { } b) meters.Add(meter(new WindowUsage(b.UsedPercent, b.ResetAt, store.ErrorCaption, period)
-            {
-                Kept = store.ErrorCaption is not null,
-                Observed = true,
-            }, label));
-        }
-        Add(snapshot.GeminiFiveHour, "5h", 5 * 3600);
-        Add(snapshot.GeminiWeekly, "Week", 7 * 86400);
-        Add(snapshot.ThirdPartyFiveHour, "Claude / GPT 5h", 5 * 3600);
-        Add(snapshot.ThirdPartyWeekly, "Claude / GPT Week", 7 * 86400);
-        return meters;
     }
 
     /// Today's and this month's tokens from the local logs, counted the way
@@ -370,12 +303,13 @@ public static class StatusCards
     }
 
     /// Kimi Code's part of the monthly total it shares with the
-    /// Kimi app, and its booster balance.
+    /// Kimi app, and its booster balance, plus quota age notes from IQuotaSource.
     public static IReadOnlyList<StatusPhrase> NoteParts(DisplayProvider provider)
     {
-        var parts = new List<StatusPhrase>(QuotaAgeParts(provider));
-        if (provider == DisplayProvider.Kimi) parts.AddRange(KimiNote());
-        return parts;
+        var now = DateTimeOffset.Now;
+        var interval = TimeSpan.FromSeconds(RefreshIntervalStore.Shared.Seconds);
+        return HostRegistry.For(provider).QuotaSource?.NoteParts(now, interval)
+            ?? Array.Empty<StatusPhrase>();
     }
 
     /// 额度读数不是最新的（上次刷新失败、太久没变，或在等同步）：卡头部的数字改用三级墨色。
@@ -384,9 +318,9 @@ public static class StatusCards
     private static IReadOnlyList<StatusPhrase> QuotaAgeParts(DisplayProvider provider)
     {
         var now = DateTimeOffset.Now;
-        var monthEnded = provider == DisplayProvider.Kimi && KimiUsageStore.Shared.Snapshot?.Month?.ResetAt is { } monthReset && monthReset <= now;
         var interval = TimeSpan.FromSeconds(RefreshIntervalStore.Shared.Seconds);
-        return QuotaAges((ProviderUsage.For(provider), QuotaUpdatedAt(provider), monthEnded), now, interval, AwaitingText(provider));
+        return HostRegistry.For(provider).QuotaSource?.QuotaAgeParts(now, interval)
+            ?? Array.Empty<StatusPhrase>();
     }
 
     /// How old a card's quota numbers are.
@@ -414,16 +348,6 @@ public static class StatusCards
         }
         return Phrase(L10n.TrFormat("Quota updated {0}", Formatting.RelativeAgo(now - at, L10n.IsChinese)));
     }
-
-    /// When a provider's quota numbers last came from a successful refresh.
-    private static DateTimeOffset? QuotaUpdatedAt(DisplayProvider provider) => provider switch
-    {
-        DisplayProvider.Claude => UsageStore.Shared.ClaudeUpdatedAt,
-        DisplayProvider.Codex => UsageStore.Shared.CodexUpdatedAt,
-        DisplayProvider.Kimi => KimiUsageStore.Shared is { Snapshot: not null } kimi ? kimi.LastUpdated : null,
-        DisplayProvider.Antigravity => AntigravityUsageStore.Shared is { Snapshot: not null } agy ? agy.LastUpdated : null,
-        _ => null,
-    };
 
     /// Not live: the last refresh failed, or the numbers have not moved for
     /// two refresh rounds (Antigravity's quota only updates while its app runs).

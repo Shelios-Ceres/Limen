@@ -32,6 +32,7 @@ internal sealed class ModelSection : IDisposable
     private readonly TextBlock _tokensText = new();
     private readonly StackPanel _header;
     private readonly LookRow? _look;
+    private long _expandedCallbackToken;
     private Microsoft.UI.Xaml.Controls.Primitives.ToggleButton? _headerButton;
     private string? _markLook;
     private bool _updating;
@@ -107,6 +108,9 @@ internal sealed class ModelSection : IDisposable
         {
             _look = new LookRow(_provider, () => !_disposed && Expander.IsExpanded);
             Expander.Items.Add(_look.Element);
+            _expandedCallbackToken = Expander.RegisterPropertyChangedCallback(
+                SettingsExpander.IsExpandedProperty,
+                (_, _) => _look?.Wake());
         }
 
         _activity = new SettingsCard { Header = L10n.Tr("Right now"), Description = _activityText, HeaderIcon = Icon("\uE9D9") };
@@ -330,6 +334,11 @@ internal sealed class ModelSection : IDisposable
         {
             _headerButton.SizeChanged -= OnHeaderSizeChanged;
             _headerButton = null;
+        }
+        if (_expandedCallbackToken != 0)
+        {
+            Expander.UnregisterPropertyChangedCallback(SettingsExpander.IsExpandedProperty, _expandedCallbackToken);
+            _expandedCallbackToken = 0;
         }
         _look?.Dispose();
     }

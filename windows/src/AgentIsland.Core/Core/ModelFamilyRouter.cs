@@ -1,3 +1,4 @@
+using AgentIsland.Connectors;
 using AgentIsland.Model;
 
 namespace AgentIsland.Core;
@@ -33,17 +34,8 @@ public static class ModelFamilyRouter
         (FamilyOf(modelId) ?? hostTool.ToDisplayProvider()).Character();
 
     /// Compact host provenance badge shown on cross-host HoverCard task rows.
-    public static string HostBadge(TriggerTool hostTool) => hostTool switch
-    {
-        TriggerTool.Antigravity => "via AGY",
-        TriggerTool.Claude => "via Claude",
-        TriggerTool.Codex => "via Codex",
-        TriggerTool.DeepSeek => "via DeepSeek",
-        TriggerTool.Kimi => "via Kimi",
-        TriggerTool.Grok => "via Grok",
-        TriggerTool.Cursor => "via Cursor",
-        _ => "via " + hostTool,
-    };
+    public static string HostBadge(TriggerTool hostTool) =>
+        HostRegistry.For(hostTool).Descriptor.HostBadge;
 
     internal static bool IsSynthetic(string value) =>
         value.Equals("<synthetic>", StringComparison.OrdinalIgnoreCase)

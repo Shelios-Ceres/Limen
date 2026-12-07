@@ -53,9 +53,13 @@ internal sealed class QuotaSection : IDisposable
         Watch(KimiUsageStore.Shared);
         Watch(AntigravityUsageStore.Shared);
         Watch(QuotaDisplayModeStore.Shared);
-        // 抽屉里的顺序和检测状态一变，立即同步卡片列表。
+        // 抽屉里的顺序和检测状态一变，立即同步卡片列表（过滤掉 Offset 等无关抽屉属性，避免拖动抽屉频繁重建卡片）。
         Watch(ProviderVisibilityStore.Shared);
-        Watch(DrawerStore.Shared);
+        _subscriptions.Watch(DrawerStore.Shared, (_, e) =>
+        {
+            if (e.PropertyName is not (null or "" or nameof(DrawerStore.Order))) return;
+            ScheduleRender();
+        });
         // “3 分钟前同步”和重置倒计时在两次刷新之间也要走。
         _clock = queue.CreateTimer();
         _clock.Interval = TimeSpan.FromSeconds(5);
@@ -77,17 +81,19 @@ internal sealed class QuotaSection : IDisposable
 
     private void Watch(INotifyPropertyChanged source)
     {
-        PropertyChangedEventHandler handler = (_, _) =>
-        {
-            if (_pending) return;
-            _pending = true;
-            _queue.TryEnqueue(DispatcherQueuePriority.Low, () =>
-            {
-                _pending = false;
-                if (Live()) Render();
-            });
-        };
+        PropertyChangedEventHandler handler = (_, _) => ScheduleRender();
         _subscriptions.Watch(source, handler);
+    }
+
+    private void ScheduleRender()
+    {
+        if (_pending) return;
+        _pending = true;
+        _queue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+        {
+            _pending = false;
+            if (Live()) Render();
+        });
     }
 
     /// 还在页面上，而且外观没变：换外观时窗口会整页重建，旧的这份不能再用另一套外观的资源。

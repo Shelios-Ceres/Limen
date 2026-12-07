@@ -199,12 +199,8 @@ public sealed class UsageStore : INotifyPropertyChanged
         if (ClaudeGateEnabled) _claudeCts?.Cancel();
     }
 
-    /// 第一次扫描进程表完成：启动时因为没有读数而没探测的，Claude / Antigravity 开着就补一次。
-    private void OnSurfacesFirstRead() => UiThread.Post(() =>
-    {
-        OnClaudeSurfacesRead();
-        AntigravityUsageStore.Shared.KickRefresh();
-    });
+    /// 第一次扫描进程表完成：启动时因为没有读数而没探测的，交由 QuotaCoordinator 补拉受门控宿主。
+    private void OnSurfacesFirstRead() => UiThread.Post(() => QuotaCoordinator.Shared.OnSurfacesFirstRead());
 
     internal void OnClaudeSurfacesRead()
     {
@@ -421,16 +417,9 @@ public sealed class UsageStore : INotifyPropertyChanged
         }, CancellationToken.None);
     }
 
-    /// Kimi Code rides this exact cadence (poll / wake / unlock / network /
-    /// manual) instead of owning a timer; its store no-ops when the provider is
-    /// undetected or when kicked again inside its own attempt floors. Guests
-    /// re-probe every refresh cycle (macOS redetectGuests).
-    private static void KickOtherProviders()
-    {
-        Model.ProviderVisibilityStore.Shared.RedetectGuests();
-        KimiUsageStore.Shared.KickRefresh();
-        AntigravityUsageStore.Shared.KickRefresh();
-    }
+    /// Non-primary quota sources ride this exact cadence via QuotaCoordinator instead of
+    /// owning separate timers; guests re-probe every refresh cycle (macOS redetectGuests).
+    private static void KickOtherProviders() => QuotaCoordinator.Shared.KickGuestProviders();
 
     /// True when both windows have errors and zero values — nothing useful
     /// to show, so we keep whatever we had before.
@@ -750,9 +739,9 @@ public sealed class UsageStore : INotifyPropertyChanged
 
     internal void CancelIfHidden()
     {
-        if (!Model.ProviderVisibilityStore.Shared.IsShown(Model.DisplayProvider.Antigravity))
+        if (ReferenceEquals(this, Shared))
         {
-            AntigravityUsageStore.Shared.CancelPending();
+            QuotaCoordinator.Shared.CancelDisabledHosts();
         }
         if (!Loading) return;
         var stillWanted = (_refreshFetchesClaude && ClaudeShown()) || (_refreshFetchesCodex && CodexShown());
@@ -792,7 +781,7 @@ public sealed class UsageStore : INotifyPropertyChanged
     {
         UiThread.Post(() =>
         {
-            AntigravityUsageStore.Shared.NotifyWakeOrNetworkRecovery(networkRecovered: false);
+            if (ReferenceEquals(this, Shared)) QuotaCoordinator.Shared.NotifyWakeOrNetwork(networkRecovered: false);
             // Not within two minutes of the last attempt, whatever woke us.
             if (WithinEventRefreshFloor()) { DeferEventRefresh(); return; }
             // The dead in-flight request would block Refresh's early-return
@@ -805,8 +794,8 @@ public sealed class UsageStore : INotifyPropertyChanged
 
     /// The moment any known reset boundary passes, fetch fresh windows —
     /// don't sit on 100%-with-expired-countdown until the next scheduled
-    /// poll. This is also what lets AfterReset auto-resume triggers fire
-    /// within a minute of the reset instead of up to a poll interval late.
+    /// poll. Delegates to QuotaCoordinator so all registered quota sources
+    /// (Claude, Codex, Kimi, Antigravity) share unified reset-edge detection.
     private void ArmResetEdgeTimer()
     {
         _lastResetEdgeCheck = DateTimeOffset.Now;
@@ -819,6 +808,11 @@ public sealed class UsageStore : INotifyPropertyChanged
             var now = DateTimeOffset.Now;
             var previous = _lastResetEdgeCheck;
             _lastResetEdgeCheck = now;
+            if (ReferenceEquals(this, Shared))
+            {
+                QuotaCoordinator.Shared.CheckResetEdges(previous, now);
+                return;
+            }
             bool Passed(DateTimeOffset? reset) => reset is { } at && previous < at && at <= now;
             var claudeReset = ClaudeShown() && (Passed(Claude.FiveHour.ResetAt) || Passed(Claude.Weekly.ResetAt));
             var codexReset = CodexShown() && (Passed(Codex.FiveHour.ResetAt) || Passed(Codex.Weekly.ResetAt));
@@ -871,7 +865,7 @@ public sealed class UsageStore : INotifyPropertyChanged
         // whole app down. Reconnect recovery is best-effort by nature.
         try
         {
-            AntigravityUsageStore.Shared.NotifyWakeOrNetworkRecovery(networkRecovered: true);
+            if (ReferenceEquals(this, Shared)) QuotaCoordinator.Shared.NotifyWakeOrNetwork(networkRecovered: true);
             if (WithinEventRefreshFloor()) { DeferEventRefresh(); return; }
             // Cancel any in-flight refresh — it was started on the dead
             // path and will return an error. Wait for it to finalize so

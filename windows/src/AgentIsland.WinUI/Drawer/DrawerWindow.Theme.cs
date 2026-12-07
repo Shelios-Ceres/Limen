@@ -94,10 +94,12 @@ internal sealed partial class DrawerWindow
     {
         if (_engine is null) return;
         var theme = _theme;
+        var changed = false;
         foreach (var bot in _bots)
         {
             var look = LookCatalog.Of(theme, bot.Provider).Id;
             if (look == bot.Look) continue;
+            changed = true;
             bot.Look = look;
             var index = bot.Index;
             var provider = bot.Provider;
@@ -129,6 +131,6 @@ internal sealed partial class DrawerWindow
                 Play(DrawerMoves.Flip(NewMoment(_scene.Shown, DrawerStore.Shared.Side), index, Swap, _reducedMotion));
             else Post(Swap);
         }
-        RefreshCard();
+        if (changed) RefreshCard();
     }
 }

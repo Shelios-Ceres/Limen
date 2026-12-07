@@ -269,7 +269,7 @@ internal sealed class LookRow : IDisposable
             || _theme == CharacterTheme.Classic && tile.Button.IsChecked == true);
 
     /// Starts or stops the clock by whether any tile plays.
-    private void Wake()
+    internal void Wake()
     {
         if (_disposed) return;
         var any = Element.IsLoaded && _open() && _tiles.Any(Plays);

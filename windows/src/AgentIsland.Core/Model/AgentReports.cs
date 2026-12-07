@@ -1,3 +1,4 @@
+using AgentIsland.Connectors;
 using AgentIsland.Core;
 using AgentIsland.Localization;
 using AgentIsland.Usage;
@@ -67,66 +68,32 @@ public static class AgentReports
             L10n.Tr(SignInHintHost(provider)));
     }
 
-    private static string MissingHost(DisplayProvider provider) => provider switch
-    {
-        DisplayProvider.Grok => "Not detected — run grok once",
-        _ => Missing(provider),
-    };
+    private static string MissingHost(DisplayProvider provider) =>
+        HostRegistry.For(provider).Descriptor.MissingCopy;
 
-    private static string SignInHintHost(DisplayProvider provider) => provider switch
-    {
-        DisplayProvider.Grok => "Sign in with the grok CLI",
-        _ => SignInHint(provider),
-    };
+    private static string SignInHintHost(DisplayProvider provider) =>
+        HostRegistry.For(provider).Descriptor.SignInHintCopy;
 
-    private static string Missing(DisplayProvider provider) => provider switch
-    {
-        DisplayProvider.Claude => "Not detected — install Claude Code and sign in",
-        DisplayProvider.Codex => "Not detected — install the Codex CLI and sign in",
-        DisplayProvider.Antigravity => "Not detected — run antigravity once",
-        DisplayProvider.Grok => "Not detected — run grok once, or open Grok Build desktop (Cursor) once",
-        DisplayProvider.Cursor => "Not detected — open Grok Build desktop (Cursor) once",
-        DisplayProvider.Kimi => "Not detected — open Kimi once",
-        _ => "Not detected — open DeepSeek Harness once",
-    };
+    private static string Missing(DisplayProvider provider) =>
+        HostRegistry.For(provider).Descriptor.MissingCopyForCharacter;
 
-    /// Where signing in happens. Only Claude and Codex can be started from
+    /// Where signing in happens. Only hosts with ISignInCapability can be started from
     /// here; the others own their login flows.
-    private static string SignInHint(DisplayProvider provider) => provider switch
-    {
-        DisplayProvider.Claude => "Opens a terminal running claude /login",
-        DisplayProvider.Codex => "Opens a terminal running codex login",
-        DisplayProvider.Antigravity => "Sign in with the antigravity CLI or the Antigravity app",
-        DisplayProvider.Grok => "Sign in with the grok CLI, or inside Grok Build desktop (Cursor)",
-        DisplayProvider.Cursor => "Sign in inside Grok Build desktop (Cursor)",
-        DisplayProvider.Kimi => "Sign in inside Kimi Code; its plan usage syncs whenever the app or the CLI signs in",
-        _ => "Read from DeepSeek Harness's local sessions; no sign-in needed",
-    };
+    private static string SignInHint(DisplayProvider provider) =>
+        HostRegistry.For(provider).Descriptor.SignInHintCopyForCharacter;
 
-    internal static string? Plan(DisplayProvider provider) => provider switch
-    {
-        DisplayProvider.Claude => UsageStore.Shared.Claude.Plan?.ToUpperInvariant(),
-        DisplayProvider.Codex => UsageStore.Shared.Codex.Plan?.ToUpperInvariant(),
-        DisplayProvider.Kimi => KimiUsageStore.Shared.PlanBadge,
-        _ => null,
-    };
+    internal static string? Plan(DisplayProvider provider) =>
+        HostRegistry.For(provider).QuotaSource?.PlanBadge;
 
     /// Freshness first: when the numbers were last synced, or that only local
     /// logs are read (Grok, Cursor and DeepSeek have no quota).
     private static string Status(DisplayProvider provider)
     {
-        DateTimeOffset? synced = provider switch
-        {
-            DisplayProvider.Claude => UsageStore.Shared.ClaudeUpdatedAt,
-            DisplayProvider.Codex => UsageStore.Shared.CodexUpdatedAt,
-            DisplayProvider.Kimi => KimiUsageStore.Shared.LastUpdated,
-            DisplayProvider.Antigravity => AntigravityUsageStore.Shared.LastUpdated,
-            _ => null,
-        };
-        if (provider is DisplayProvider.DeepSeek or DisplayProvider.Grok or DisplayProvider.Cursor) return L10n.Tr("Local sessions only — no quota to sync");
-        return synced is { } stamp
+        if (HostRegistry.For(provider).QuotaSource is not { } quota)
+            return L10n.Tr("Local sessions only — no quota to sync");
+        return quota.LastUpdated is { } stamp
             ? L10n.TrFormat("synced {0}", Formatting.RelativeAgo(DateTimeOffset.Now - stamp, L10n.IsChinese))
-            : provider == DisplayProvider.Codex ? L10n.Tr("Updates after you next use Codex") : L10n.Tr("Waiting for the first sync");
+            : quota.HostId == HostId.Codex ? quota.AwaitingText : L10n.Tr("Waiting for the first sync");
     }
 
     internal static IReadOnlyList<string> Warnings(DisplayProvider provider) =>
@@ -134,16 +101,7 @@ public static class AgentReports
 
     internal static string? Warning(DisplayProvider provider)
     {
-        string? raw = provider switch
-        {
-            DisplayProvider.Claude => UsageStore.Shared.ClaudeReauthInProgress
-                ? null
-                : WindowError(UsageStore.Shared.Claude),
-            DisplayProvider.Codex => WindowError(UsageStore.Shared.Codex),
-            DisplayProvider.Kimi => KimiUsageStore.Shared.ErrorCaption,
-            DisplayProvider.Antigravity => AntigravityUsageStore.Shared.ErrorCaption,
-            _ => null,
-        };
+        var raw = HostRegistry.For(provider).QuotaSource?.ErrorCaption;
         // Some stores localize their caption when they set it; the pixel
         // panels read in English, so it is relocalized as it is shown.
         return raw is null ? null : L10n.Relocalize(ErrorDisplay.Localize(raw));
@@ -159,27 +117,13 @@ public static class AgentReports
         return null;
     }
 
-    private static SignInOffer SignIn(DisplayProvider provider)
-    {
-        var store = UsageStore.Shared;
-        switch (provider)
+    private static SignInOffer SignIn(DisplayProvider provider) =>
+        HostRegistry.For(provider).SignInCapability?.SignIn() switch
         {
-            case DisplayProvider.Claude:
-                if (store.ClaudeReauthInProgress) return SignInOffer.Waiting;
-                return !ProviderVisibilityStore.Shared.ClaudeDetected
-                    ? SignInOffer.Available
-                    : SignInOffer.None;
-            case DisplayProvider.Codex:
-                if (store.CodexReauthInProgress) return SignInOffer.Waiting;
-                var codex = store.Codex;
-                return MentionsAuthFailure(codex.FiveHour.Error) || MentionsAuthFailure(codex.Weekly.Error)
-                    || !ProviderVisibilityStore.Shared.CodexDetected
-                    ? SignInOffer.Available
-                    : SignInOffer.None;
-            default:
-                return SignInOffer.None;
-        }
-    }
+            SignInState.Available => SignInOffer.Available,
+            SignInState.Waiting => SignInOffer.Waiting,
+            _ => SignInOffer.None,
+        };
 
     internal static bool MentionsAuthFailure(string? message) =>
         message is not null
@@ -189,40 +133,14 @@ public static class AgentReports
             || message.Contains("403", StringComparison.Ordinal));
 
     /// Starts the provider's own sign-in; false when its CLI is missing.
-    public static bool StartSignIn(DisplayProvider provider) => provider switch
-    {
-        DisplayProvider.Claude => UsageStore.Shared.SignInClaudeInTerminal(),
-        DisplayProvider.Codex => UsageStore.Shared.ReauthenticateCodex(),
-        _ => false,
-    };
+    public static bool StartSignIn(DisplayProvider provider) =>
+        HostRegistry.For(provider).SignInCapability?.TryStartSignIn() ?? false;
 
     /// A fetch now instead of at the next poll, for the provider's own store.
     public static void RefreshNow(DisplayProvider provider)
     {
         if (!ProviderVisibilityStore.Shared.IsShown(provider)) return;
-        switch (provider)
-        {
-            case DisplayProvider.Claude:
-                // Anthropic rate-limits the usage endpoint hard: a manual
-                // refresh still asks at most once a minute.
-                if (UsageStore.Shared.LastAttemptedAt is not { } lastClaude || DateTimeOffset.Now - lastClaude > TimeSpan.FromMinutes(1))
-                {
-                    UsageStore.Shared.Refresh(fetchClaude: true, fetchCodex: false, manual: true);
-                }
-                break;
-            case DisplayProvider.Codex:
-                if (UsageStore.Shared.CodexAttemptedAt is not { } lastCodex || DateTimeOffset.Now - lastCodex > TimeSpan.FromMinutes(1))
-                {
-                    UsageStore.Shared.Refresh(fetchClaude: false, fetchCodex: true);
-                }
-                break;
-            case DisplayProvider.Kimi:
-                KimiUsageStore.Shared.KickRefresh();
-                break;
-            case DisplayProvider.Antigravity:
-                AntigravityUsageStore.Shared.RefreshManual();
-                break;
-        }
+        QuotaCoordinator.Shared.RefreshHost(provider.ToHostId(), manual: true);
         Cost.CostStore.Shared.Refresh();
     }
 }

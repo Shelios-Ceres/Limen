@@ -1,5 +1,6 @@
 using AgentIsland.Core;
 using AgentIsland.Localization;
+using AgentIsland.Usage;
 
 namespace AgentIsland.Model;
 
@@ -92,7 +93,7 @@ public static class RoutedActivity
     /// 全部 6 个模型槽位统一规则——手动 isModelPinned 仅保抽屉可见，绝不无条件撑醒宠物。
     /// 在场供电宿主集合 effectiveHosts =
     ///   (原生宿主已检测 ? { 原生宿主 } : ∅)
-    ///   ∪ (hasLinkedQuotaPool(canonical) ? { Antigravity } : ∅)
+    ///   ∪ linkedQuotaPoolHosts(canonical)（声明式跨宿主供电宿主集合）
     ///   ∪ { 路由到该模型的活跃或 <15 分钟余热会话的真实宿主 }。
     /// 1) effectiveHosts 中任一宿主窗口为 Open → 返回 null（清醒 Idle）；
     /// 2) effectiveHosts 非空但全非 Open → 返回最在场的离场态（Minimized < Hidden < Closed）；
@@ -104,10 +105,24 @@ public static class RoutedActivity
         DateTimeOffset? now,
         Func<DisplayProvider, bool>? hasLinkedQuotaPool,
         Func<DisplayProvider, bool>? isNativeDetected = null,
+        Func<DisplayProvider, bool>? isModelPinned = null) =>
+        Away(character, sessions, presence, now,
+            AdaptLinkedQuotaPoolHosts(hasLinkedQuotaPool),
+            isNativeDetected,
+            isModelPinned);
+
+    /// 通用声明式供电宿主版 Away：通过 linkedQuotaPoolHosts 动态查询供电宿主集合，零宿主硬编码。
+    public static AgentPresence? Away(
+        DisplayProvider character,
+        IEnumerable<ScannedSession> sessions,
+        IReadOnlyDictionary<TriggerTool, AgentPresence> presence,
+        DateTimeOffset? now,
+        Func<DisplayProvider, IReadOnlyCollection<TriggerTool>>? linkedQuotaPoolHosts,
+        Func<DisplayProvider, bool>? isNativeDetected = null,
         Func<DisplayProvider, bool>? isModelPinned = null)
     {
         var canonical = character.Character();
-        var tools = EffectiveHosts(canonical, sessions, now, hasLinkedQuotaPool, isNativeDetected);
+        var tools = EffectiveHosts(canonical, sessions, now, linkedQuotaPoolHosts, isNativeDetected);
         if (tools.Count == 0) return AgentPresence.Closed;
         var most = tools.Select(tool => presence.TryGetValue(tool, out var p) ? p : AgentPresence.Open).Min();
         return most == AgentPresence.Open ? null : most;
@@ -121,13 +136,30 @@ public static class RoutedActivity
         DateTimeOffset? now,
         Func<DisplayProvider, bool>? hasLinkedQuotaPool,
         Func<DisplayProvider, bool>? isNativeDetected = null) =>
-        EffectiveHosts(character.Character(), sessions, now, hasLinkedQuotaPool, isNativeDetected).Count > 0;
+        HasEffectiveHost(character, sessions, now, AdaptLinkedQuotaPoolHosts(hasLinkedQuotaPool), isNativeDetected);
+
+    public static bool HasEffectiveHost(
+        DisplayProvider character,
+        IEnumerable<ScannedSession> sessions,
+        DateTimeOffset? now,
+        Func<DisplayProvider, IReadOnlyCollection<TriggerTool>>? linkedQuotaPoolHosts,
+        Func<DisplayProvider, bool>? isNativeDetected = null) =>
+        EffectiveHosts(character.Character(), sessions, now, linkedQuotaPoolHosts, isNativeDetected).Count > 0;
+
+    private static Func<DisplayProvider, IReadOnlyCollection<TriggerTool>>? AdaptLinkedQuotaPoolHosts(
+        Func<DisplayProvider, bool>? hasLinkedQuotaPool)
+    {
+        if (hasLinkedQuotaPool is null) return null;
+        return provider => hasLinkedQuotaPool(provider)
+            ? QuotaCoordinator.DeclaredCrossHostSupplyingTools(provider.ToModelFamilyId())
+            : Array.Empty<TriggerTool>();
+    }
 
     private static HashSet<TriggerTool> EffectiveHosts(
         DisplayProvider canonical,
         IEnumerable<ScannedSession> sessions,
         DateTimeOffset? now,
-        Func<DisplayProvider, bool>? hasLinkedQuotaPool,
+        Func<DisplayProvider, IReadOnlyCollection<TriggerTool>>? linkedQuotaPoolHosts,
         Func<DisplayProvider, bool>? isNativeDetected)
     {
         var tools = new HashSet<TriggerTool>();
@@ -140,9 +172,9 @@ public static class RoutedActivity
             tools.Add(nativeTool);
         }
 
-        if (hasLinkedQuotaPool?.Invoke(canonical) == true)
+        if (linkedQuotaPoolHosts?.Invoke(canonical) is { Count: > 0 } supplyingHosts)
         {
-            tools.Add(TriggerTool.Antigravity);
+            foreach (var host in supplyingHosts) tools.Add(host);
         }
 
         foreach (var session in ActivityMonitor.LatestSessions(sessions))
@@ -159,16 +191,27 @@ public static class RoutedActivity
     }
 
     /// True when a character is backed by an active cross-host quota pool
-    /// (currently Antigravity Claude/GPT pool) whose host app (Antigravity) is currently Open.
+    /// whose supplying host app is currently Open.
     public static bool HasOnlineCrossHostQuotaPool(
         DisplayProvider character,
         IReadOnlyDictionary<TriggerTool, AgentPresence> presence,
-        Func<DisplayProvider, bool>? hasLinkedQuotaPool)
+        Func<DisplayProvider, bool>? hasLinkedQuotaPool) =>
+        HasOnlineCrossHostQuotaPool(character, presence, AdaptLinkedQuotaPoolHosts(hasLinkedQuotaPool));
+
+    public static bool HasOnlineCrossHostQuotaPool(
+        DisplayProvider character,
+        IReadOnlyDictionary<TriggerTool, AgentPresence> presence,
+        Func<DisplayProvider, IReadOnlyCollection<TriggerTool>>? linkedQuotaPoolHosts)
     {
-        if (hasLinkedQuotaPool is null) return false;
+        if (linkedQuotaPoolHosts is null) return false;
         var canonical = character.Character();
-        if (!hasLinkedQuotaPool(canonical)) return false;
-        return presence.TryGetValue(TriggerTool.Antigravity, out var agy) && agy == AgentPresence.Open;
+        var hosts = linkedQuotaPoolHosts(canonical);
+        if (hosts.Count == 0) return false;
+        foreach (var host in hosts)
+        {
+            if (presence.TryGetValue(host, out var state) && state == AgentPresence.Open) return true;
+        }
+        return false;
     }
 
     /// Localized reason why a resting character is asleep (Plan A).

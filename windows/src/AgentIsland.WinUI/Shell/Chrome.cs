@@ -30,6 +30,8 @@ internal static class Chrome
     private static readonly HashSet<IntPtr> Pixelated = new();
     // Windows under Classic's own frame.
     private static readonly Dictionary<IntPtr, ClassicFrame> Frames = new();
+    // Guards idempotent window.Closed registration across Pixel <-> Classic restyles.
+    private static readonly HashSet<IntPtr> HookedClose = new();
     // The smallest body each window allows, in DIP.
     private static readonly Dictionary<IntPtr, (double Width, double Height)> Minimums = new();
     // What a window's owner redoes when the window moves to a display of another scale.
@@ -175,10 +177,14 @@ internal static class Chrome
                 if (!Frames.ContainsKey(hwnd))
                 {
                     Frames[hwnd] = new ClassicFrame(window);
-                    window.Closed += (_, _) =>
+                    if (HookedClose.Add(hwnd))
                     {
-                        if (Frames.Remove(hwnd, out var gone)) gone.Dispose();
-                    };
+                        window.Closed += (_, _) =>
+                        {
+                            HookedClose.Remove(hwnd);
+                            if (Frames.Remove(hwnd, out var gone)) gone.Dispose();
+                        };
+                    }
                 }
             }
             else if (window.SystemBackdrop is not MicaBackdrop) window.SystemBackdrop = new MicaBackdrop();

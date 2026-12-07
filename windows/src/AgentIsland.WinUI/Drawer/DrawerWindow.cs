@@ -344,7 +344,7 @@ internal sealed partial class DrawerWindow : Window
         Watch(QuotaDisplayModeStore.Shared, RefreshCard);
         Watch(TokenCountModeStore.Shared, RefreshCard);
         Watch(CostStore.Shared, RefreshCard);
-        EventHandler onDisplay = (_, _) => _queue.TryEnqueue(Layout);
+        EventHandler onDisplay = (_, _) => _queue.TryEnqueue(() => Layout(quotaInput: null, forceRedraw: true));
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += onDisplay;
         _subscriptions.Add(() => Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= onDisplay);
         _subscriptions.Add(_displays.Dispose);

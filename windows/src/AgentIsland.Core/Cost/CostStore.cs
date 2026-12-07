@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
+using AgentIsland.Connectors;
 using AgentIsland.Core;
 using AgentIsland.Model;
 using AgentIsland.Usage;
@@ -40,7 +42,7 @@ public sealed class CostStore : INotifyPropertyChanged
     // _summaries; a provider's live summary wins once its first scan commits.
     private volatile Dictionary<string, TokenTotals> _savedTotals;
     private volatile Dictionary<string, TokenTotals> _savedModelTotals;
-    private volatile bool _everHadCursor;
+    private readonly ConcurrentDictionary<HostId, bool> _everHadNonZeroHost = new();
     private DateTimeOffset? _lastUpdated;
     private DateTimeOffset? _lastModelUpdated;
     private bool _scanning;
@@ -55,8 +57,14 @@ public sealed class CostStore : INotifyPropertyChanged
         _modelSummaries = ModelFamilies.ToDictionary(p => p, _ => ProviderCostSummary.Empty);
         _savedTotals = Preferences.Get<Dictionary<string, TokenTotals>>(TotalsKey) ?? new Dictionary<string, TokenTotals>();
         _savedModelTotals = Preferences.Get<Dictionary<string, TokenTotals>>(ModelTotalsKey) ?? new Dictionary<string, TokenTotals>();
-        _everHadCursor = _savedTotals.TryGetValue(nameof(DisplayProvider.Cursor), out var savedCursor)
-            && HasNonZeroTotals(savedCursor);
+        foreach (var host in HostIds.All)
+        {
+            var providerName = host.ToDisplayProvider().ToString();
+            if (_savedTotals.TryGetValue(providerName, out var saved) && HasNonZeroTotals(saved))
+            {
+                _everHadNonZeroHost[host] = true;
+            }
+        }
     }
 
     /// The figures a card shows: the live scan's, or until a provider's first
@@ -116,22 +124,39 @@ public sealed class CostStore : INotifyPropertyChanged
         return acc;
     }
 
-    private void SaveTotals(IReadOnlySet<DisplayProvider>? committableFamilies, bool pruneCursor = false)
+    private void SaveTotals(IReadOnlySet<DisplayProvider>? committableFamilies, IReadOnlySet<DisplayProvider>? prunedHosts = null)
     {
-        // Capture legacy Grok+Cursor fallback before overwriting _savedTotals, so a first-run upgrade
-        // that partially commits the 5 non-Grok families on a Cursor failure does not drop Grok to null
-        // while a fresh install with no prior cardTotals.v1 still keeps Grok honestly null.
-        var legacyGrokFallback = _savedModelTotals.Count == 0
+        // Capture legacy per-family fallback before overwriting _savedTotals, so a first-run upgrade
+        // that partially commits healthy families on a single-family fault does not drop skipped families
+        // to null while a fresh install with no prior cardTotals.v1 still keeps them honestly null.
+        Dictionary<DisplayProvider, TokenTotals>? legacyFallbacks = null;
+        if (_savedModelTotals.Count == 0
             && committableFamilies is { Count: > 0 }
-            && !committableFamilies.Contains(DisplayProvider.Grok)
-            ? ResolveTotalsForModel(DisplayProvider.Grok, ProviderCostSummary.Empty, _savedModelTotals, _savedTotals)
-            : null;
+            && committableFamilies.Count < ModelFamilies.Length)
+        {
+            foreach (var family in ModelFamilies)
+            {
+                if (committableFamilies.Contains(family)) continue;
+                if (ResolveTotalsForModel(family, ProviderCostSummary.Empty, _savedModelTotals, _savedTotals) is { } fallback)
+                {
+                    legacyFallbacks ??= new Dictionary<DisplayProvider, TokenTotals>();
+                    legacyFallbacks[family] = fallback;
+                }
+            }
+        }
 
         var totals = new Dictionary<string, TokenTotals>(_savedTotals);
-        var hostChanged = pruneCursor && totals.Remove(nameof(DisplayProvider.Cursor));
+        var hostChanged = false;
+        if (prunedHosts is { Count: > 0 })
+        {
+            foreach (var pruned in prunedHosts)
+            {
+                hostChanged |= totals.Remove(pruned.ToString());
+            }
+        }
         foreach (var provider in DisplayProviders.All)
         {
-            if (pruneCursor && provider == DisplayProvider.Cursor) continue;
+            if (prunedHosts is not null && prunedHosts.Contains(provider)) continue;
             if (Summary(provider).AsOf is not null && Totals(provider) is { } live)
             {
                 var key = provider.ToString();
@@ -151,10 +176,17 @@ public sealed class CostStore : INotifyPropertyChanged
         if (committableFamilies is null || committableFamilies.Count == 0) return;
         var modelTotals = new Dictionary<string, TokenTotals>(_savedModelTotals);
         var modelChanged = false;
-        if (legacyGrokFallback is not null && !modelTotals.ContainsKey(nameof(DisplayProvider.Grok)))
+        if (legacyFallbacks is not null)
         {
-            modelTotals[nameof(DisplayProvider.Grok)] = legacyGrokFallback;
-            modelChanged = true;
+            foreach (var (family, fallback) in legacyFallbacks)
+            {
+                var key = family.ToString();
+                if (!modelTotals.ContainsKey(key))
+                {
+                    modelTotals[key] = fallback;
+                    modelChanged = true;
+                }
+            }
         }
         foreach (var family in ModelFamilies)
         {
@@ -384,9 +416,28 @@ public sealed class CostStore : INotifyPropertyChanged
         return new HashSet<DisplayProvider>(ModelFamilies.Where(f => f != DisplayProvider.Grok));
     }
 
+    /// Determines which model-family buckets can be safely committed and persisted from
+    /// any set of ITokenLedgerSource scan results: ModelFamilyIds.All minus AffectedFamilies
+    /// of every Faulted source, so a single-family fault never blocks unrelated buckets.
+    internal static HashSet<ModelFamilyId> ResolveCommittableFamilies(
+        IEnumerable<(ITokenLedgerSource Source, LedgerScanResult Result)> results)
+    {
+        var committable = new HashSet<ModelFamilyId>(ModelFamilyIds.All);
+        foreach (var (source, result) in results)
+        {
+            if (result.Status == LedgerScanStatus.Faulted)
+            {
+                committable.ExceptWith(source.AffectedFamilies);
+            }
+        }
+        return committable;
+    }
+
     public void Refresh() => _ = RefreshAsync();
 
-    internal Task RefreshAsync()
+    internal Task RefreshAsync() => RefreshAsync(sources: null);
+
+    internal Task RefreshAsync(IReadOnlyList<ITokenLedgerSource>? sources)
     {
         // The in-flight latch gets a 10-minute wedge escape (macOS 28c9b4c):
         // one scan that never completes must not freeze cost data for the
@@ -397,72 +448,71 @@ public sealed class CostStore : INotifyPropertyChanged
         _scanStartedAt = DateTimeOffset.Now;
         var now = DateTimeOffset.Now;
         var lookback = CostSummarizer.YearHistoryDays(now);
-        // Seven readers, one gate, single scan -> dual orthogonal projections in memory:
-        // 1) 7 host buckets (preserving Summary/Totals and macOS bridge parity);
-        // 2) 6 mutually exclusive model-family buckets (zero extra disk IO, zero cache version bump).
-        var claudeTask = Task.Run(() => CoreProfile.Time("cost scan claude", () => ClaudeLogReader.Scan(lookback)));
-        var codexTask = Task.Run(() => CoreProfile.Time("cost scan codex", () => CodexLogReader.Scan(lookback)));
-        var antigravityTask = Task.Run(() => CoreProfile.Time("cost scan antigravity", () => AntigravityLogReader.Scan(lookback)));
-        var grokTask = Task.Run(() => CoreProfile.Time("cost scan grok", () => GrokLogReader.Scan(lookback)));
-        var cursorTask = Task.Run(() => CoreProfile.Time("cost scan cursor", () => CursorLogReader.Scan(lookback)));
-        var kimiTask = Task.Run(() => CoreProfile.Time("cost scan kimi", () => KimiLogReader.Scan(lookback)));
-        var deepSeekTask = Task.Run(() => CoreProfile.Time("cost scan deepseek", () => DeepSeekLogReader.Scan(lookback)));
-        return Task.WhenAll(claudeTask, codexTask, antigravityTask, grokTask, cursorTask, kimiTask, deepSeekTask).ContinueWith(allTask =>
+        var activeSources = sources ?? HostRegistry.LedgerSources;
+
+        var scanTasks = activeSources.Select(source =>
         {
-            // Observe the aggregate WhenAll task exception and every individual reader task's exception
-            // so expected missing-ledger errors (e.g. Cursor state.vscdb absent) never fire
-            // TaskScheduler.UnobservedTaskException on GC finalization.
+            var providerKey = source.HostId.ToDisplayProvider().ToString();
+            var hasSavedNonZero = _savedTotals.TryGetValue(providerKey, out var saved) && HasNonZeroTotals(saved);
+            var context = new LedgerScanContext(
+                _everHadNonZeroHost.TryGetValue(source.HostId, out var had) && had,
+                hasSavedNonZero);
+            var task = Task.Run(() => CoreProfile.Time(
+                $"cost scan {source.HostId.RawValue()}",
+                () => SafeScan(source, lookback, context)));
+            return (Source: source, Task: task);
+        }).ToArray();
+
+        return Task.WhenAll(scanTasks.Select(item => item.Task)).ContinueWith(allTask =>
+        {
+            // Observe aggregate and individual task exceptions defensively so GC finalization
+            // can never fire TaskScheduler.UnobservedTaskException.
             _ = allTask.Exception;
-            _ = claudeTask.Exception;
-            _ = codexTask.Exception;
-            _ = antigravityTask.Exception;
-            _ = grokTask.Exception;
-            var cursorException = cursorTask.Exception;
-            _ = kimiTask.Exception;
-            _ = deepSeekTask.Exception;
-            var cursorDbExists = File.Exists(IslandPaths.CursorStateDb);
-            var cursorStorageDirExists = Path.GetDirectoryName(IslandPaths.CursorStateDb) is { } dir && Directory.Exists(dir);
-            var hasSavedNonZeroCursor = _savedTotals.TryGetValue(nameof(DisplayProvider.Cursor), out var savedCursor)
-                && HasNonZeroTotals(savedCursor);
-            var cursorClean = IsCursorScanClean(
-                cursorTask.IsCompletedSuccessfully,
-                cursorException,
-                cursorDbExists,
-                cursorStorageDirExists,
-                _everHadCursor,
-                hasSavedNonZeroCursor);
-            var pruneCursor = !cursorTask.IsCompletedSuccessfully && cursorClean && !cursorDbExists;
-            var nonCursorClean = claudeTask.IsCompletedSuccessfully
-                && codexTask.IsCompletedSuccessfully
-                && antigravityTask.IsCompletedSuccessfully
-                && grokTask.IsCompletedSuccessfully
-                && kimiTask.IsCompletedSuccessfully
-                && deepSeekTask.IsCompletedSuccessfully;
-            var committableFamilies = ResolveCommittableModelFamilies(nonCursorClean, cursorClean);
+            var results = new List<(ITokenLedgerSource Source, LedgerScanResult Result)>(scanTasks.Length);
+            foreach (var (source, task) in scanTasks)
+            {
+                var taskError = task.Exception;
+                var result = task.IsCompletedSuccessfully
+                    ? task.Result
+                    : new LedgerScanResult(LedgerScanStatus.Faulted, Array.Empty<TokenEvent>(), taskError?.GetBaseException());
+                results.Add((source, result));
+            }
+
+            var committableFamilies = ResolveCommittableFamilies(results)
+                .Select(f => f.ToDisplayProvider())
+                .ToHashSet();
 
             Dictionary<DisplayProvider, ProviderCostSummary>? hosts = null;
             Dictionary<DisplayProvider, ProviderCostSummary>? models = null;
             try
             {
-                var hostEvents = new Dictionary<DisplayProvider, IReadOnlyList<TokenEvent>>
+                var hostEvents = DisplayProviders.All.ToDictionary(
+                    p => p,
+                    _ => (IReadOnlyList<TokenEvent>)Array.Empty<TokenEvent>());
+                var hostNames = new Dictionary<DisplayProvider, IReadOnlyDictionary<string, string>>();
+                var nameMaps = new List<IReadOnlyDictionary<string, string>>();
+                IReadOnlyDictionary<string, string>? kimiRoutes = null;
+
+                foreach (var (source, result) in results)
                 {
-                    [DisplayProvider.Claude] = claudeTask.IsCompletedSuccessfully ? claudeTask.Result : Array.Empty<TokenEvent>(),
-                    [DisplayProvider.Codex] = codexTask.IsCompletedSuccessfully ? codexTask.Result : Array.Empty<TokenEvent>(),
-                    [DisplayProvider.Antigravity] = antigravityTask.IsCompletedSuccessfully ? antigravityTask.Result : Array.Empty<TokenEvent>(),
-                    [DisplayProvider.Grok] = grokTask.IsCompletedSuccessfully ? grokTask.Result : Array.Empty<TokenEvent>(),
-                    [DisplayProvider.Cursor] = cursorTask.IsCompletedSuccessfully ? cursorTask.Result : Array.Empty<TokenEvent>(),
-                    [DisplayProvider.Kimi] = kimiTask.IsCompletedSuccessfully ? kimiTask.Result : Array.Empty<TokenEvent>(),
-                    [DisplayProvider.DeepSeek] = deepSeekTask.IsCompletedSuccessfully ? deepSeekTask.Result : Array.Empty<TokenEvent>(),
-                };
-                var agyNames = AntigravityLogReader.ModelNames();
-                var kimiNames = KimiLogReader.ModelNames();
-                var kimiRoutes = KimiLogReader.RoutedModels();
-                var hostNames = new Dictionary<DisplayProvider, IReadOnlyDictionary<string, string>>
-                {
-                    [DisplayProvider.Antigravity] = agyNames,
-                    [DisplayProvider.Kimi] = kimiNames,
-                };
-                var mergedNames = MergeModelNames(agyNames, kimiNames);
+                    var provider = source.HostId.ToDisplayProvider();
+                    if (result.Status == LedgerScanStatus.Ok)
+                    {
+                        hostEvents[provider] = result.Events;
+                    }
+                    var names = source.ModelNames();
+                    if (names.Count > 0)
+                    {
+                        hostNames[provider] = names;
+                        nameMaps.Add(names);
+                    }
+                    if (source.HostId == HostId.Kimi && source.RoutedModels() is { } routes)
+                    {
+                        kimiRoutes = routes;
+                    }
+                }
+
+                var mergedNames = MergeModelNames(nameMaps.ToArray());
                 (hosts, models) = Project(hostEvents, now, kimiRoutes, hostNames, mergedNames);
             }
             catch (Exception error)
@@ -476,32 +526,27 @@ public sealed class CostStore : INotifyPropertyChanged
                 {
                     if (hosts is not null)
                     {
-                        if (claudeTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Claude, hosts[DisplayProvider.Claude]);
-                        if (codexTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Codex, hosts[DisplayProvider.Codex]);
-                        if (antigravityTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Antigravity, hosts[DisplayProvider.Antigravity]);
-                        if (grokTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Grok, hosts[DisplayProvider.Grok]);
-                        if (cursorTask.IsCompletedSuccessfully)
+                        var anyHostCommitted = false;
+                        var prunedHosts = new HashSet<DisplayProvider>();
+                        foreach (var (source, result) in results)
                         {
-                            SetSummary(DisplayProvider.Cursor, hosts[DisplayProvider.Cursor]);
-                            if (cursorTask.Result.Count > 0) _everHadCursor = true;
+                            var provider = source.HostId.ToDisplayProvider();
+                            if (result.Status == LedgerScanStatus.Ok)
+                            {
+                                SetSummary(provider, hosts[provider]);
+                                if (result.Events.Count > 0) _everHadNonZeroHost[source.HostId] = true;
+                                anyHostCommitted = true;
+                            }
+                            else if (result.Status == LedgerScanStatus.Unavailable && result.PruneSavedHostTotals)
+                            {
+                                SetSummary(provider, ProviderCostSummary.Empty);
+                                _everHadNonZeroHost[source.HostId] = false;
+                                prunedHosts.Add(provider);
+                            }
                         }
-                        else if (pruneCursor)
-                        {
-                            SetSummary(DisplayProvider.Cursor, ProviderCostSummary.Empty);
-                            _everHadCursor = false;
-                        }
-                        if (kimiTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.Kimi, hosts[DisplayProvider.Kimi]);
-                        if (deepSeekTask.IsCompletedSuccessfully) SetSummary(DisplayProvider.DeepSeek, hosts[DisplayProvider.DeepSeek]);
-                        var anyHostCommitted = claudeTask.IsCompletedSuccessfully
-                            || codexTask.IsCompletedSuccessfully
-                            || antigravityTask.IsCompletedSuccessfully
-                            || grokTask.IsCompletedSuccessfully
-                            || cursorTask.IsCompletedSuccessfully
-                            || kimiTask.IsCompletedSuccessfully
-                            || deepSeekTask.IsCompletedSuccessfully;
                         var modelCommitted = committableFamilies.Count > 0 && models is not null;
                         if (modelCommitted) SetModelSummaries(models!, committableFamilies);
-                        SaveTotals(modelCommitted ? committableFamilies : null, pruneCursor: pruneCursor);
+                        SaveTotals(modelCommitted ? committableFamilies : null, prunedHosts);
                         var committedAt = DateTimeOffset.Now;
                         if (modelCommitted) LastModelUpdated = committedAt;
                         if (anyHostCommitted || modelCommitted) LastUpdated = committedAt;
@@ -513,6 +558,18 @@ public sealed class CostStore : INotifyPropertyChanged
                 }
             });
         }).Unwrap();
+    }
+
+    private static LedgerScanResult SafeScan(ITokenLedgerSource source, int lookbackDays, LedgerScanContext context)
+    {
+        try
+        {
+            return source.Scan(lookbackDays, context);
+        }
+        catch (Exception error)
+        {
+            return new LedgerScanResult(LedgerScanStatus.Faulted, Array.Empty<TokenEvent>(), error);
+        }
     }
 
     private void Raise(string name) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));

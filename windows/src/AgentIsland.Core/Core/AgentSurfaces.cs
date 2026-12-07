@@ -17,10 +17,11 @@ public enum AgentSurface
     Cursor,
     KimiApp,
     KimiCli,
+    DeepSeekApp,
 }
 
-/// 按进程表判定每个入口开没开。判定是纯函数（Evaluate），防抖在 Tracker 里。
-/// 只读 Windows 的进程表；Mac 上没有读数，Current 一直是空的。
+/// 按进程表判定每个入口开没开。判定是纯函数（Windows: Evaluate，macOS: ProcessSurfaceEngine.ClassifyMac），防抖在 Tracker 里。
+/// Windows 通过 Toolhelp32 快照、macOS 通过 ProcessSurfaceEngine.ReadSurfacesOnMac() 读取入口面。
 public static class AgentSurfaces
 {
     /// 命令行里判定要用的几个布尔值。命令行里可能有 token 或用户的提示词，
@@ -134,6 +135,7 @@ public static class AgentSurfaces
         ["cursor"] = [AgentSurface.Cursor],
         ["Kimi Code"] = [AgentSurface.KimiApp],
         ["kimi"] = [AgentSurface.KimiCli],
+        ["DeepSeek Harness"] = [AgentSurface.DeepSeekApp],
     };
 
     /// Windows 上读路径和命令行的名字：判定要用它们。Grok Bot 只看名字。
@@ -225,29 +227,20 @@ public static class AgentSurfaces
                 if (path is null) return (null, Missing);
                 if (!In(path, KimiCodeFolder) || process.Headless) return (null, false);
                 return noLine ? (null, Missing) : (t.Print ? null : AgentSurface.KimiCli, false);
+            case "deepseek harness":
+                return noLine ? (null, Missing) : (t.Type ? null : AgentSurface.DeepSeekApp, false);
             default:
                 return (null, false);
         }
     }
 
-    /// 读现在的进程表（node 和 bun 不在 ByName 里，它们的 Path 已经是命令行）。Limen 自己起的进程和它们的子孙已排除；读不了就返回 null。
+    /// 读现在的进程表（Windows 复用 Toolhelp32 快照，macOS 复用 MacProcesses.Snapshot()），
+    /// 均已排除 Limen 自己起的进程和它们的子孙；读不了就返回 null。
     internal static Reading? ReadNow()
     {
-        if (!OperatingSystem.IsWindows()) return null;
-        try
-        {
-            var table = OwnProcesses.Without(AgentPresences.Processes()).Select(process =>
-            {
-                if (!Wants(process.Name)) return process;
-                var line = AgentProcesses.CommandLineOf(process.Id);
-                return process with { Path = AgentPresences.PathOf(process.Id), Traits = CommandTraits.Parse(line) };
-            }).ToList();
-            return Evaluate(table.Select(p => AgentProcesses.Hosts.Contains(p.Name) ? p with { Traits = CommandTraits.Parse(p.Path) } : p));
-        }
-        catch
-        {
-            return null;
-        }
+        if (OperatingSystem.IsMacOS()) return ProcessSurfaceEngine.ReadSurfacesOnMac();
+        if (!OperatingSystem.IsWindows() && ProcessSurfaceEngine.WindowsSnapshotOverride is null) return null;
+        return ProcessSurfaceEngine.ReadSurfacesOnWindows();
     }
 
     /// 防抖：连续两次扫描结果一致，入口才切换。
@@ -344,7 +337,7 @@ public static class AgentSurfaces
 
     internal static Tracker Shared { get; } = new();
 
-    /// 现在开着的入口（已防抖）。还没有读数、或在 Mac 上，是空的。
+    /// 现在开着的入口（已防抖）；Windows 与 macOS 均由 ProcessSurfaceEngine 供数，首次扫描前为空。
     public static IReadOnlySet<AgentSurface> Current => Shared.Current;
 
     /// 还没读到过确定结果的入口（第一次扫描就读不到的）。

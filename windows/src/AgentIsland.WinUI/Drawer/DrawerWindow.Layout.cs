@@ -27,11 +27,11 @@ internal sealed partial class DrawerWindow
         public int[] Shown { get; } = Visible.Select(b => b.Index).ToArray();
     }
 
-    private Dictionary<DisplayProvider, bool> PlannedRequestedVisibility()
+    private Dictionary<DisplayProvider, bool> PlannedRequestedVisibility(QuotaPoolInput? quotaInput = null)
     {
         var visibility = ProviderVisibilityStore.Shared;
         var store = DrawerStore.Shared;
-        var quotaInput = QuotaPoolInput.FromStores();
+        var input = quotaInput ?? QuotaPoolInput.FromStores();
         return RoutedActivity.VisibleCharacters(
             _bots.Select(b => b.Provider),
             visibility.IsShown,
@@ -39,27 +39,27 @@ internal sealed partial class DrawerWindow
             ActivityMonitor.Shared.Sessions,
             _presence,
             DateTimeOffset.UtcNow,
-            p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
+            p => StatusTaskRows.HasLinkedCrossHostQuota(p, input),
             store.IsModelPinned);
     }
 
-    private List<Bot> PlannedVisibleBots()
+    private List<Bot> PlannedVisibleBots(QuotaPoolInput? quotaInput = null)
     {
-        var shown = DrawerVisibility.Characters(PlannedRequestedVisibility());
+        var shown = DrawerVisibility.Characters(PlannedRequestedVisibility(quotaInput));
         return Ordered(_bots.Where(b => shown[b.Provider])).ToList();
     }
 
-    private bool RosterNeedsRelayout()
+    private bool RosterNeedsRelayout(QuotaPoolInput? quotaInput = null)
     {
         if (_laidOut is not { } last) return false;
-        var next = PlannedVisibleBots().Select(b => b.Index).ToArray();
+        var next = PlannedVisibleBots(quotaInput).Select(b => b.Index).ToArray();
         return !last.Shown.SequenceEqual(next);
     }
 
-    private Plan PlanLayout()
+    private Plan PlanLayout(QuotaPoolInput? quotaInput = null)
     {
         var store = DrawerStore.Shared;
-        var visible = PlannedVisibleBots();
+        var visible = PlannedVisibleBots(quotaInput);
         var screen = _screen = ResolveScreen();
         var scale = screen.Scale;
         var width = (int)Math.Ceiling((InnerInset + BotSize + EdgeInset) * scale);
@@ -72,16 +72,21 @@ internal sealed partial class DrawerWindow
 
     /// Lays the drawer out. A bot shown or hidden (M2) and a new edge (M18)
     /// play as moments while the drawer is on screen; anything else moves at once.
-    private void Layout()
+    private void Layout() => Layout(quotaInput: null, forceRedraw: false);
+
+    private void Layout(QuotaPoolInput? quotaInput, bool forceRedraw = false)
     {
-        var plan = PlanLayout();
+        var plan = PlanLayout(quotaInput);
         var actual = new RectInt32(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Size.Width, AppWindow.Size.Height);
         if (_laidOut is { } last && last.Shown.SequenceEqual(plan.Shown) && last.Rect.Equals(plan.Rect)
             && last.Side == plan.Side && last.Scale == plan.Scale && (_moment is not null || actual.Equals(plan.Rect)))
         {
-            // A display change can leave the plan as it was and still want the frame again.
-            Wake(redraw: true);
-            RefreshCard();
+            if (forceRedraw)
+            {
+                // A display change can leave the plan as it was and still want the frame again.
+                Wake(redraw: true);
+                RefreshCard();
+            }
             return;
         }
         var animate = _laidOut is { } before && _shown && !_reducedMotion && _moment is not { Holds: true }

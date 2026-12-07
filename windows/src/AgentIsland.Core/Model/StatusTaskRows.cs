@@ -609,7 +609,7 @@ public static class StatusTaskRows
         _ => "Working (short)",
     });
 
-    /// 眉栏额度：单轨 Model-First，支持多源自适应堆叠（含跨宿主共享池如 Antigravity Claude/GPT，原生池在前）。
+    /// 眉栏额度：单轨 Model-First，委托 QuotaCoordinator 按声明式 ServedFamilies 解析多源额度（原生池在前）。
     public static StatusQuota? Quota(DisplayProvider provider) =>
         ResolveQuota(provider, QuotaPoolInput.FromStores());
 
@@ -619,42 +619,15 @@ public static class StatusTaskRows
 
     /// 纯函数：判断模型槽位是否持有有效跨宿主关联额度池（用于抽屉显现与供电宿主判断）。
     public static bool HasLinkedCrossHostQuota(DisplayProvider provider, QuotaPoolInput input) =>
-        provider.Character() is DisplayProvider.Claude or DisplayProvider.Codex
-        && BuildAgyThirdPartySource(input) is not null;
+        QuotaCoordinator.SupplyingHostsFor(provider.ToModelFamilyId(), input).Count > 0;
 
-    /// 纯函数：按宿主可见/检测门控与独立 Stale 规则解析模型的多源额度。
-    public static StatusQuota? ResolveQuota(DisplayProvider provider, QuotaPoolInput input)
-    {
-        var canonical = provider.Character();
-        var sources = new List<StatusQuotaSource>();
-        switch (canonical)
-        {
-            case DisplayProvider.Antigravity:
-                if (BuildAgyGeminiSource(input) is { } agyGemini) sources.Add(agyGemini);
-                break;
+    /// 纯函数：返回当前向该模型槽位供电的全部跨宿主 TriggerTool 集合（供 RoutedActivity 消除宿主硬编码）。
+    public static IReadOnlyCollection<TriggerTool> SupplyingCrossHostTools(DisplayProvider provider, QuotaPoolInput input) =>
+        QuotaCoordinator.SupplyingHostToolsFor(provider.ToModelFamilyId(), input);
 
-            case DisplayProvider.Claude:
-                if (BuildClaudeSource(input) is { } claude) sources.Add(claude);
-                if (BuildAgyThirdPartySource(input) is { } agy3pClaude)
-                    sources.Add(agy3pClaude);
-                break;
-
-            case DisplayProvider.Codex:
-                if (BuildCodexSource(input) is { } codex) sources.Add(codex);
-                if (BuildAgyThirdPartySource(input) is { } agy3pCodex)
-                    sources.Add(agy3pCodex);
-                break;
-
-            case DisplayProvider.Kimi:
-                if (BuildKimiSource(input) is { } kimi) sources.Add(kimi);
-                break;
-
-            default:
-                // DeepSeek / Grok / Cursor 无官方额度池
-                return null;
-        }
-        return StatusQuota.FromSources(sources);
-    }
+    /// 纯函数：按声明式 ServedFamilies 与宿主门控解析模型的多源额度。
+    public static StatusQuota? ResolveQuota(DisplayProvider provider, QuotaPoolInput input) =>
+        QuotaCoordinator.ResolveQuota(provider.ToModelFamilyId(), input);
 
     /// 全员卡面板头智能选取钉住池：
     /// 1) 优先有活跃会话且有已就绪有效额度池的模型；
@@ -701,138 +674,6 @@ public static class StatusTaskRows
         return $"{modelName} · {source.SourceLabel}";
     }
 
-    private static StatusQuotaSource? BuildClaudeSource(QuotaPoolInput input)
-    {
-        if (!input.IsHostShown(DisplayProvider.Claude) || !input.IsHostDetected(DisplayProvider.Claude))
-            return null;
-        var awaiting = StatusCards.AwaitingText(DisplayProvider.Claude);
-        var windows = BuildWindows(new[]
-        {
-            (L10n.Tr("5h (card)"), StatusCards.MeterFor(input.ClaudeUsage.FiveHour, L10n.Tr("5h"), input.ShowsRemaining, input.Now, awaiting)),
-            (L10n.Tr("Wk"), StatusCards.MeterFor(input.ClaudeUsage.Weekly, L10n.Tr("Week"), input.ShowsRemaining, input.Now, awaiting)),
-        });
-        if (windows.Count == 0) return null;
-        var stale = StatusCards.QuotaAges((input.ClaudeUsage, input.ClaudeUpdatedAt, false), input.Now, input.RefreshInterval, awaiting).Count > 0;
-        var plan = string.IsNullOrWhiteSpace(input.ClaudeUsage.Plan) ? null : input.ClaudeUsage.Plan.ToUpperInvariant();
-        return new StatusQuotaSource(QuotaPoolIds.Claude, "Claude", IsNativeDirect: true, windows, stale, plan);
-    }
-
-    private static StatusQuotaSource? BuildCodexSource(QuotaPoolInput input)
-    {
-        if (!input.IsHostShown(DisplayProvider.Codex) || !input.IsHostDetected(DisplayProvider.Codex))
-            return null;
-        var awaiting = StatusCards.AwaitingText(DisplayProvider.Codex);
-        var raw = input.CodexUsage.SecondaryMissing
-            ? new[] { (L10n.Tr("Wk"), StatusCards.MeterFor(input.CodexUsage.FiveHour, L10n.Tr("Week"), input.ShowsRemaining, input.Now, awaiting)) }
-            : new[]
-            {
-                (L10n.Tr("5h (card)"), StatusCards.MeterFor(input.CodexUsage.FiveHour, L10n.Tr("5h"), input.ShowsRemaining, input.Now, awaiting)),
-                (L10n.Tr("Wk"), StatusCards.MeterFor(input.CodexUsage.Weekly, L10n.Tr("Week"), input.ShowsRemaining, input.Now, awaiting)),
-            };
-        var windows = BuildWindows(raw);
-        if (windows.Count == 0) return null;
-        var stale = StatusCards.QuotaAges((input.CodexUsage, input.CodexUpdatedAt, false), input.Now, input.RefreshInterval, awaiting).Count > 0;
-        var plan = string.IsNullOrWhiteSpace(input.CodexUsage.Plan) ? null : input.CodexUsage.Plan.ToUpperInvariant();
-        return new StatusQuotaSource(QuotaPoolIds.Codex, "Codex", IsNativeDirect: true, windows, stale, plan);
-    }
-
-    private static StatusQuotaSource? BuildKimiSource(QuotaPoolInput input)
-    {
-        if (!input.IsHostShown(DisplayProvider.Kimi) || !input.IsHostDetected(DisplayProvider.Kimi))
-            return null;
-        if (input.KimiSnapshot is not { } snapshot) return null;
-        var awaiting = StatusCards.AwaitingText(DisplayProvider.Kimi);
-        WindowUsage Slot(KimiQuotaWindow? w, double period) => w is { } kw
-            ? new WindowUsage(kw.UsedPercent, kw.ResetAt, input.KimiErrorCaption, period)
-            {
-                Kept = input.KimiErrorCaption is not null,
-                Observed = true,
-            }
-            : WindowUsage.Unknown;
-
-        var raw = new List<(string Label, StatusMeter Meter)>();
-        if (snapshot.FiveHour is { } five)
-            raw.Add((L10n.Tr("5h (card)"), StatusCards.MeterFor(Slot(five, 5 * 3600), L10n.Tr("5h"), input.ShowsRemaining, input.Now, awaiting)));
-        if (snapshot.Weekly is { } week)
-            raw.Add((L10n.Tr("Wk"), StatusCards.MeterFor(Slot(week, 7 * 86400), L10n.Tr("Week"), input.ShowsRemaining, input.Now, awaiting)));
-        var windows = BuildWindows(raw);
-        if (windows.Count == 0) return null;
-
-        var longer = snapshot.Weekly is not null ? Slot(snapshot.Weekly, 7 * 86400) : Slot(snapshot.Month, 30 * 86400);
-        var appUsage = new AppUsage(Slot(snapshot.FiveHour, 5 * 3600), longer, input.KimiPlanBadge?.ToLowerInvariant());
-        var monthEnded = snapshot.Month?.ResetAt is { } monthReset && monthReset <= input.Now;
-        var stale = StatusCards.QuotaAges((appUsage, input.KimiUpdatedAt, monthEnded), input.Now, input.RefreshInterval, awaiting).Count > 0;
-        var plan = string.IsNullOrWhiteSpace(input.KimiPlanBadge) ? null : input.KimiPlanBadge.ToUpperInvariant();
-        return new StatusQuotaSource(QuotaPoolIds.Kimi, "Kimi", IsNativeDirect: true, windows, stale, plan);
-    }
-
-    private static StatusQuotaSource? BuildAgyGeminiSource(QuotaPoolInput input)
-    {
-        if (!input.IsHostShown(DisplayProvider.Antigravity) || !input.IsHostDetected(DisplayProvider.Antigravity))
-            return null;
-        if (input.AgySnapshot is not { } snapshot) return null;
-        return BuildAgyPoolSource(
-            QuotaPoolIds.AgyGemini,
-            "AGY",
-            isNativeDirect: true,
-            requireReading: false,
-            snapshot.GeminiFiveHour,
-            snapshot.GeminiWeekly,
-            input);
-    }
-
-    private static StatusQuotaSource? BuildAgyThirdPartySource(QuotaPoolInput input)
-    {
-        if (!input.IsHostShown(DisplayProvider.Antigravity) || !input.IsHostDetected(DisplayProvider.Antigravity))
-            return null;
-        if (input.AgySnapshot is not { } snapshot) return null;
-        if (snapshot.ThirdPartyFiveHour is null && snapshot.ThirdPartyWeekly is null) return null;
-        // 严格要求 Antigravity 非 Gemini 池已有有效读数，避免 AGY 未登录或纯空白同步态刷到 Claude / GPT 卡上。
-        return BuildAgyPoolSource(
-            QuotaPoolIds.AgyThirdParty,
-            "Antigravity",
-            isNativeDirect: false,
-            requireReading: true,
-            snapshot.ThirdPartyFiveHour,
-            snapshot.ThirdPartyWeekly,
-            input);
-    }
-
-    private static StatusQuotaSource? BuildAgyPoolSource(
-        string poolId,
-        string sourceLabel,
-        bool isNativeDirect,
-        bool requireReading,
-        AntigravityQuotaBucket? fiveHour,
-        AntigravityQuotaBucket? weekly,
-        QuotaPoolInput input)
-    {
-        var awaiting = StatusCards.AwaitingText(DisplayProvider.Antigravity);
-        WindowUsage Slot(AntigravityQuotaBucket? bucket, double period) => bucket is { } b
-            ? new WindowUsage(b.UsedPercent, b.ResetAt, input.AgyErrorCaption, period)
-            {
-                Kept = input.AgyErrorCaption is not null,
-                Observed = true,
-            }
-            : WindowUsage.Unknown;
-
-        var fiveUsage = Slot(fiveHour, 5 * 3600);
-        var weekUsage = Slot(weekly, 7 * 86400);
-        var raw = new List<(string Label, StatusMeter Meter)>();
-        if (fiveHour is not null)
-            raw.Add((L10n.Tr("5h (card)"), StatusCards.MeterFor(fiveUsage, L10n.Tr("5h"), input.ShowsRemaining, input.Now, awaiting)));
-        if (weekly is not null)
-            raw.Add((L10n.Tr("Wk"), StatusCards.MeterFor(weekUsage, L10n.Tr("Week"), input.ShowsRemaining, input.Now, awaiting)));
-
-        var windows = BuildWindows(raw);
-        if (windows.Count == 0) return null;
-        if (requireReading && !windows.Any(w => w.Used is { } u && double.IsFinite(u))) return null;
-
-        var poolUsage = new AppUsage(fiveUsage, weekUsage);
-        var stale = StatusCards.QuotaAges((poolUsage, input.AgyUpdatedAt, false), input.Now, input.RefreshInterval, awaiting).Count > 0;
-        return new StatusQuotaSource(poolId, sourceLabel, isNativeDirect, windows, stale, Plan: null);
-    }
-
     /// 按窗口自己的标签认，不按位置：Kimi 缺 5 小时窗口时列表是“周、月”。
     internal static StatusQuota? QuotaOf(IEnumerable<StatusMeter> meters, bool stale)
     {
@@ -854,7 +695,7 @@ public static class StatusTaskRows
         return list.Count == 0 ? null : new StatusQuota(list, stale);
     }
 
-    private static List<StatusQuotaWindow> BuildWindows(IEnumerable<(string Label, StatusMeter Meter)> windows)
+    internal static List<StatusQuotaWindow> BuildWindows(IEnumerable<(string Label, StatusMeter Meter)> windows)
     {
         var list = new List<StatusQuotaWindow>();
         foreach (var (label, meter) in windows)

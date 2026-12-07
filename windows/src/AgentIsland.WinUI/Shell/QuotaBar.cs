@@ -30,6 +30,7 @@ internal sealed class QuotaBar : Grid, IQuotaBar
         };
         Children.Add(_fill);
         SizeChanged += (_, _) => Layout();
+        Unloaded += (_, _) => _count?.Stop();
     }
 
     /// ratio null means the window failed to load: an empty, faded track.
