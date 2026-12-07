@@ -32,7 +32,7 @@ public static class AgentPresences
         /// 命令行里入口判定要用的几个布尔值（AgentSurfaces 读）；整行不保留。
         public AgentSurfaces.CommandTraits Traits { get; init; }
 
-        /// 进程的创建时间（UTC）。只有 OwnProcesses 找子孙时用，按需才读；没读就是 null。
+        /// 进程的创建时间（UTC）。供 OwnProcesses 子孙比对及 Antigravity 宿主启动时间判定使用，按需读取；没读就是 null。
         public DateTime? Started { get; init; }
     }
 
@@ -282,12 +282,22 @@ public static class AgentPresences
                 var kimiRun = commandLine is not null
                     ? (AgentProcesses.MatchesKimiCli(name, path) ? AgentProcesses.KimiRunOf(commandLine) : default)
                     : AgentProcesses.KimiRunOf(pid, name, path);
+                var traits = commandLine is not null ? AgentSurfaces.CommandTraits.Parse(commandLine) : default;
+
+                DateTime? started = null;
+                if (string.Equals(name, "agy", StringComparison.OrdinalIgnoreCase)
+                    || (string.Equals(name, "Antigravity", StringComparison.OrdinalIgnoreCase)
+                        && !(traits.Read && (traits.Type || traits.Import))))
+                {
+                    started = ReadStartUtc(pid);
+                }
 
                 list.Add(new Running(pid, (int)entry.ParentProcessId, name, path)
                 {
                     Headless = kimiRun.Print,
                     MemoryRun = kimiRun.MemoryRun,
-                    Traits = commandLine is not null ? AgentSurfaces.CommandTraits.Parse(commandLine) : default,
+                    Traits = traits,
+                    Started = started,
                 });
             }
         }
@@ -337,6 +347,26 @@ public static class AgentPresences
             return false;
         }
     });
+
+    private static DateTime? ReadStartUtc(int pid)
+    {
+        var process = OpenProcess(QueryLimitedInformation, false, (uint)pid);
+        if (process == IntPtr.Zero) return null;
+        try
+        {
+            if (!GetProcessTimes(process, out var creationTime, out _, out _, out _) || creationTime <= 0)
+                return null;
+            return DateTime.FromFileTimeUtc(creationTime);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return null;
+        }
+        finally
+        {
+            CloseHandle(process);
+        }
+    }
 
     internal static string? PathOf(int id)
     {
@@ -392,6 +422,14 @@ public static class AgentPresences
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern bool QueryFullProcessImageNameW(IntPtr process, uint flags, char[] name, ref uint size);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool GetProcessTimes(
+        IntPtr process,
+        out long creationTime,
+        out long exitTime,
+        out long kernelTime,
+        out long userTime);
 
     [DllImport("kernel32.dll")]
     private static extern bool CloseHandle(IntPtr handle);

@@ -11,8 +11,8 @@ namespace AgentIsland.Core;
 ///
 /// Every call degrades to "nothing read" when a process is gone or off
 /// limits: another user's process answers EPERM, and that is not an error.
-/// One process: id, parent, name, image path.
-internal sealed record MacProcessEntry(int Id, int ParentId, string Name, string? Path);
+/// One process: id, parent, name, image path, and optional UTC start time.
+internal sealed record MacProcessEntry(int Id, int ParentId, string Name, string? Path, DateTime? Started = null);
 
 [SupportedOSPlatform("macos")]
 internal static class MacProcesses
@@ -57,13 +57,15 @@ internal static class MacProcesses
         {
             var id = ids[i];
             if (id <= 0) continue;
-            if (proc_pidinfo(id, ProcPidTbsdInfo, 0, info, info.Length) < BsdInfoSize) continue;
+            var bytesRead = proc_pidinfo(id, ProcPidTbsdInfo, 0, info, info.Length);
+            if (bytesRead < BsdInfoSize) continue;
             var parent = BitConverter.ToInt32(info, PpidOffset);
             var name = CString(info, NameOffset, 32);
             if (name.Length == 0) name = CString(info, CommOffset, 16);
+            var started = MacBsdInfo.ParseStartUtc(info, bytesRead);
             var length = proc_pidpath(id, path, (uint)path.Length);
             var image = length > 0 ? Encoding.UTF8.GetString(path, 0, Math.Min(length, path.Length)) : null;
-            list.Add(new MacProcessEntry(id, parent, name, image));
+            list.Add(new MacProcessEntry(id, parent, name, image, started));
         }
         return list;
     }
@@ -83,6 +85,37 @@ internal static class MacProcesses
         var end = offset;
         while (end < offset + max && end < buffer.Length && buffer[end] != 0) end++;
         return Encoding.UTF8.GetString(buffer, offset, end - offset);
+    }
+}
+
+/// proc_bsdinfo 固定布局解析（跨平台可单测，不依赖 macOS 系统调用）：
+/// pbi_start_tvsec (uint64_t) 位于 offset 120，pbi_start_tvusec (uint64_t) 位于 offset 128。
+internal static class MacBsdInfo
+{
+    internal const int StartTvSecOffset = 120;
+    internal const int StartTvUsecOffset = 128;
+    internal const int MinBytesForStartTime = 128;
+    internal const int MinBytesForStartUsec = 136;
+    private const ulong MinValidUnixSeconds = 946_684_800; // 2000-01-01T00:00:00Z
+    private const ulong MaxValidUnixSeconds = 4_102_444_800; // 2100-01-01T00:00:00Z
+    private const ulong MicrosecondsPerSecond = 1_000_000;
+
+    internal static DateTime? ParseStartUtc(byte[] info, int bytesRead)
+    {
+        if (info is null || bytesRead < MinBytesForStartTime || info.Length < MinBytesForStartTime)
+            return null;
+        var tvSec = BitConverter.ToUInt64(info, StartTvSecOffset);
+        if (tvSec < MinValidUnixSeconds || tvSec > MaxValidUnixSeconds)
+            return null;
+        var utc = DateTimeOffset.FromUnixTimeSeconds((long)tvSec).UtcDateTime;
+        if (bytesRead >= MinBytesForStartUsec && info.Length >= MinBytesForStartUsec)
+        {
+            var tvUsec = BitConverter.ToUInt64(info, StartTvUsecOffset);
+            if (tvUsec >= MicrosecondsPerSecond)
+                return null;
+            utc = utc.AddTicks((long)(tvUsec * 10));
+        }
+        return utc;
     }
 }
 

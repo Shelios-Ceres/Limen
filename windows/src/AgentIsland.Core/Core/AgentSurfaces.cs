@@ -180,7 +180,7 @@ public static class AgentSurfaces
     }
 
     /// 一个进程算哪个入口；Missing 为 true 表示判定要的路径或命令行没读到，说不准。
-    private static (AgentSurface? Surface, bool Missing) Classify(AgentPresences.Running process)
+    internal static (AgentSurface? Surface, bool Missing) Classify(AgentPresences.Running process)
     {
         const bool Missing = true;
         if (string.Equals(process.Name, GrokBot.ProcessName, StringComparison.OrdinalIgnoreCase)) return (AgentSurface.GrokBot, false);

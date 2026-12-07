@@ -92,6 +92,7 @@ public static partial class SessionScanner
             var childrenOf = parentOf.GroupBy(pair => pair.Value, pair => pair.Key, StringComparer.Ordinal)
                 .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
             var hostClosed = AntigravityProgramRunning(rootName) == false;
+            var hostStart = hostClosed ? null : AntigravityHostStartedAtUtc(rootName);
             foreach (var conversation in conversations.Values)
             {
                 if (parentOf.ContainsKey(conversation.Id)) continue;
@@ -104,11 +105,12 @@ public static partial class SessionScanner
                     session = session with { Status = ActivityState.Working, Modified = since > session.Modified ? since : session.Modified, TurnEnded = false };
                 }
                 var schedule = AntigravityScheduleTracker.Observe(
-                    session.SessionId, conversation.TranscriptPath, conversation.Facts, now);
+                    session.SessionId, conversation.TranscriptPath, conversation.Facts, now, hostStart, !hostClosed);
                 if (schedule.HasActiveTasks || schedule.WakeupReplyKey is not null)
                 {
-                    var activeCount = hostClosed ? 0 : schedule.ActiveTaskCount;
-                    var hasWaiting = !hostClosed && schedule.HasActiveTasks && session.Status == ActivityState.Idle;
+                    var killed = conversation.Row?.Killed == true;
+                    var activeCount = hostClosed || killed ? 0 : schedule.ActiveTaskCount;
+                    var hasWaiting = !hostClosed && !killed && schedule.HasActiveTasks && session.Status == ActivityState.Idle;
                     session = session with
                     {
                         ScheduledTaskCount = activeCount,
@@ -422,6 +424,10 @@ public static partial class SessionScanner
         var tracker = AgentSurfaces.Shared;
         return ProgramRunningFor(rootName, tracker.Seen, tracker.Unknown, tracker.Current);
     };
+
+    /// 数据目录名 → 当前运行中的 Antigravity / agy 宿主进程最早启动时间（UTC）；读不到或未运行时为 null。测试缝：测试里可注入固定时间。
+    internal static Func<string, DateTime?> AntigravityHostStartedAtUtc { get; set; } =
+        ProcessSurfaceEngine.AntigravityHostStartedAtUtc;
 
     internal static bool? ProgramRunningFor(
         string rootName, bool seen, IReadOnlySet<AgentSurface> unknown, IReadOnlySet<AgentSurface> current)

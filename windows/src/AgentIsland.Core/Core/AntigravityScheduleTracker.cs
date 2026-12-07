@@ -43,8 +43,12 @@ public static class AntigravityScheduleTracker
     private const int MaxLineBytes = 4 * 1024 * 1024;
     private static readonly long SweepIntervalMs = (long)TimeSpan.FromMinutes(10).TotalMilliseconds;
     private static readonly TimeSpan TimerExpiryGrace = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan HostStartSkewGrace = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan MaxBackgroundTaskLifetime = TimeSpan.FromHours(12);
+    private static readonly TimeSpan MaxCronIdleLifetime = TimeSpan.FromHours(24);
     private const string BackgroundTaskPrefix = "Tool is running as a background task with task id:";
     private const string TaskDescriptionMarker = "Task Description:";
+    private const string ServerRestartMarker = "All your subagents and background tasks have been stopped due to server restart";
 
     private static readonly object CacheGate = new();
     private static readonly Dictionary<string, FileState> Cache = new(
@@ -67,7 +71,12 @@ public static class AntigravityScheduleTracker
     internal static void ResetDiskReadCountForTests() => Interlocked.Exchange(ref _diskReads, 0);
 
     /// Observes a transcript file on disk directly (for tests or standalone callers).
-    public static AntigravityScheduleSnapshot Observe(string sessionId, string path, DateTimeOffset nowUtc)
+    public static AntigravityScheduleSnapshot Observe(
+        string sessionId,
+        string path,
+        DateTimeOffset nowUtc,
+        DateTime? hostStartedAtUtc = null,
+        bool hostRunning = true)
     {
         SessionScanner.FileFacts facts;
         try
@@ -79,13 +88,18 @@ public static class AntigravityScheduleTracker
         {
             return AntigravityScheduleSnapshot.Empty;
         }
-        return Observe(sessionId, path, facts, nowUtc);
+        return Observe(sessionId, path, facts, nowUtc, hostStartedAtUtc, hostRunning);
     }
 
     /// Observes a transcript using already-collected FileFacts so unchanged cold
     /// files perform 0 disk I/O.
     internal static AntigravityScheduleSnapshot Observe(
-        string sessionId, string path, SessionScanner.FileFacts facts, DateTimeOffset nowUtc)
+        string sessionId,
+        string path,
+        SessionScanner.FileFacts facts,
+        DateTimeOffset nowUtc,
+        DateTime? hostStartedAtUtc = null,
+        bool hostRunning = true)
     {
         if (!facts.Exists || string.IsNullOrEmpty(sessionId) || string.IsNullOrEmpty(path))
             return AntigravityScheduleSnapshot.Empty;
@@ -116,7 +130,7 @@ public static class AntigravityScheduleTracker
                 }
             }
 
-            return BuildSnapshot(state, nowUtc);
+            return BuildSnapshot(state, nowUtc, hostStartedAtUtc, hostRunning);
         }
     }
 
@@ -332,7 +346,7 @@ public static class AntigravityScheduleTracker
             else if (string.Equals(source, "SYSTEM", StringComparison.Ordinal)
                 && string.Equals(type, "SYSTEM_MESSAGE", StringComparison.Ordinal))
             {
-                HandleSystemMessage(root, stepIndex, state);
+                HandleSystemMessage(root, stepIndex, createdAtUtc, state, nowUtc);
             }
         }
     }
@@ -454,10 +468,12 @@ public static class AntigravityScheduleTracker
             var kind = ParseTaskKind(content);
             double? durationSeconds = null;
             int? maxIterations = null;
+            var isDaemon = false;
             if (kind == AntigravityScheduledTaskKind.Cron && state.PendingCronArgs.Count > 0)
             {
                 var cronArgs = state.PendingCronArgs.Dequeue();
                 maxIterations = cronArgs.MaxIterations;
+                isDaemon = cronArgs.IsDaemon;
             }
             else if (kind == AntigravityScheduledTaskKind.Timer && state.PendingTimerArgs.Count > 0)
             {
@@ -470,7 +486,8 @@ public static class AntigravityScheduleTracker
                 kind,
                 createdAtUtc ?? nowUtc.UtcDateTime,
                 durationSeconds,
-                maxIterations);
+                maxIterations,
+                isDaemon);
             return;
         }
 
@@ -540,11 +557,34 @@ public static class AntigravityScheduleTracker
         return null;
     }
 
-    private static void HandleSystemMessage(JsonElement root, int? stepIndex, FileState state)
+    private static void HandleSystemMessage(
+        JsonElement root,
+        int? stepIndex,
+        DateTime? createdAtUtc,
+        FileState state,
+        DateTimeOffset nowUtc)
     {
         var content = Jsonl.GetString(root, "content");
-        if (string.IsNullOrEmpty(content)
-            || content.IndexOf("[Message]", StringComparison.Ordinal) < 0)
+        if (string.IsNullOrEmpty(content)) return;
+
+        // 防线 2：AGY 语言服务器重启时会向会话写入清空通知，所有非 IsDaemon 任务与残留挂起项立即失效。
+        // 仅在无 [Message] 信封或信封头无 sender= / sender=system 时触发，防止 subagent/swarm 消息正文引用误清空。
+        if (IsSystemServerRestartNotice(content))
+        {
+            var toRemove = new List<string>();
+            foreach (var kv in state.ActiveTasks)
+            {
+                if (!kv.Value.IsDaemon) toRemove.Add(kv.Key);
+            }
+            foreach (var id in toRemove) state.ActiveTasks.Remove(id);
+            state.PendingCronArgs.Clear();
+            state.PendingTimerArgs.Clear();
+            state.PendingToolCalls.Clear();
+            state.LastWakeupStep = null;
+            state.LastWakeupKind = AntigravityWakeupKind.None;
+        }
+
+        if (content.IndexOf("[Message]", StringComparison.Ordinal) < 0)
         {
             return;
         }
@@ -577,6 +617,12 @@ public static class AntigravityScheduleTracker
             AntigravityWakeupKind wakeupKind;
             if (state.ActiveTasks.TryGetValue(senderId, out var tracked))
             {
+                var heartbeatAt = createdAtUtc ?? nowUtc.UtcDateTime;
+                if (heartbeatAt > tracked.LastHeartbeatUtc)
+                {
+                    tracked.LastHeartbeatUtc = heartbeatAt;
+                }
+
                 wakeupKind = tracked.Kind is AntigravityScheduledTaskKind.Cron or AntigravityScheduledTaskKind.Timer
                     ? AntigravityWakeupKind.Scheduled
                     : AntigravityWakeupKind.BackgroundTask;
@@ -615,7 +661,82 @@ public static class AntigravityScheduleTracker
         }
     }
 
-    private static AntigravityScheduleSnapshot BuildSnapshot(FileState state, DateTimeOffset nowUtc)
+    private static int FindNextEnvelope(string content, int startIndex)
+    {
+        var search = startIndex;
+        while (search < content.Length)
+        {
+            var idx = content.IndexOf("[Message]", search, StringComparison.Ordinal);
+            if (idx < 0) return -1;
+            var after = idx + "[Message]".Length;
+            var atLineStart = idx == 0 || content[idx - 1] == '\n';
+            if (atLineStart && after < content.Length)
+            {
+                var rest = content.AsSpan(after);
+                if (rest.StartsWith(" timestamp=", StringComparison.Ordinal)
+                    || rest.StartsWith(" sender=", StringComparison.Ordinal))
+                {
+                    return idx;
+                }
+            }
+            search = after;
+        }
+        return -1;
+    }
+
+    private static bool IsSystemServerRestartNotice(string content)
+    {
+        if (content.IndexOf(ServerRestartMarker, StringComparison.OrdinalIgnoreCase) < 0)
+            return false;
+
+        var firstEnvelope = FindNextEnvelope(content, 0);
+        if (firstEnvelope < 0)
+            return true;
+
+        // 首个真实信封之前的前导纯文本若含重启通知，同样生效。
+        if (firstEnvelope > 0
+            && content.IndexOf(ServerRestartMarker, 0, firstEnvelope, StringComparison.OrdinalIgnoreCase) >= 0)
+        {
+            return true;
+        }
+
+        var pos = firstEnvelope;
+        while (pos >= 0 && pos < content.Length)
+        {
+            var headerStart = pos + "[Message]".Length;
+            var nextEnvelope = FindNextEnvelope(content, headerStart);
+            var blockEnd = nextEnvelope >= 0 ? nextEnvelope : content.Length;
+            pos = nextEnvelope;
+
+            // 真实信封块内严格 fail-closed：必须有 sender=system 且在 content= 正文内命中重启短语。
+            var contentField = content.IndexOf("content=", headerStart, blockEnd - headerStart, StringComparison.Ordinal);
+            if (contentField < 0) continue;
+
+            var bodyStart = contentField + "content=".Length;
+            if (content.IndexOf(ServerRestartMarker, bodyStart, blockEnd - bodyStart, StringComparison.OrdinalIgnoreCase) < 0)
+                continue;
+
+            var senderIdx = content.IndexOf("sender=", headerStart, contentField - headerStart, StringComparison.Ordinal);
+            if (senderIdx < 0) continue;
+
+            var start = senderIdx + "sender=".Length;
+            var end = start;
+            while (end < contentField && !char.IsWhiteSpace(content[end]) && content[end] is not (']' or ',' or ';'))
+                end++;
+            if (end <= start) continue;
+
+            if (string.Equals(content[start..end], "system", StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static AntigravityScheduleSnapshot BuildSnapshot(
+        FileState state,
+        DateTimeOffset nowUtc,
+        DateTime? hostStartedAtUtc = null,
+        bool hostRunning = true)
     {
         if (state.FirstSourceIsSystemSdk && !state.SeenUserInput)
         {
@@ -626,7 +747,7 @@ public static class AntigravityScheduleTracker
         var utcNow = nowUtc.UtcDateTime;
         foreach (var task in state.ActiveTasks.Values)
         {
-            if (IsActiveAt(task, utcNow)) activeCount++;
+            if (IsActiveAt(task, utcNow, hostStartedAtUtc, hostRunning)) activeCount++;
         }
 
         return new AntigravityScheduleSnapshot(
@@ -637,14 +758,45 @@ public static class AntigravityScheduleTracker
             WakeupReplyKind: state.LastWakeupReplyKind);
     }
 
-    private static bool IsActiveAt(TrackedTask task, DateTime nowUtc)
+    private static bool IsActiveAt(
+        TrackedTask task,
+        DateTime nowUtc,
+        DateTime? hostStartedAtUtc = null,
+        bool hostRunning = true)
     {
-        if (task.Kind == AntigravityScheduledTaskKind.Timer && task.DurationSeconds is { } duration && duration >= 0)
+        if (!hostRunning) return false;
+
+        // 防线 1：AGY 启动时间硬门禁，早于当前宿主启动时间（留 5s 精度/微偏容差）的非 IsDaemon 历史任务一律失效。
+        if (!task.IsDaemon && hostStartedAtUtc is { } hostStart)
         {
-            var expiresAtUtc = task.CreatedAtUtc.AddSeconds(duration) + TimerExpiryGrace;
-            if (nowUtc > expiresAtUtc) return false;
+            var hostStartUtc = hostStart.Kind == DateTimeKind.Local ? hostStart.ToUniversalTime() : hostStart;
+            if (task.CreatedAtUtc < hostStartUtc - HostStartSkewGrace) return false;
         }
-        return true;
+
+        // 防线 4：僵尸保鲜退场兜底，仅依据真实心跳时间，避免普通对话写入复活冷/已归档会话的死 Cron。
+        switch (task.Kind)
+        {
+            case AntigravityScheduledTaskKind.Timer:
+                if (task.DurationSeconds is { } duration && duration >= 0)
+                {
+                    var expiresAtUtc = task.CreatedAtUtc.AddSeconds(duration) + TimerExpiryGrace;
+                    if (nowUtc > expiresAtUtc) return false;
+                }
+                else if (nowUtc - task.LastHeartbeatUtc > MaxBackgroundTaskLifetime)
+                {
+                    return false;
+                }
+                return true;
+
+            case AntigravityScheduledTaskKind.BackgroundTask:
+                return nowUtc - task.LastHeartbeatUtc <= MaxBackgroundTaskLifetime;
+
+            case AntigravityScheduledTaskKind.Cron:
+                return nowUtc - task.LastHeartbeatUtc <= MaxCronIdleLifetime;
+
+            default:
+                return true;
+        }
     }
 
     private static void EnqueueBounded<T>(Queue<T> queue, T item)
@@ -673,11 +825,14 @@ public static class AntigravityScheduleTracker
                 var duration = Jsonl.GetDouble(args, "DurationSeconds") ?? Jsonl.GetDouble(args, "duration_seconds");
                 var maxLong = Jsonl.GetLong(args, "MaxIterations") ?? Jsonl.GetLong(args, "max_iterations");
                 var condition = Jsonl.GetString(args, "TimerCondition") ?? Jsonl.GetString(args, "timer_condition");
+                var isDaemon = Jsonl.GetBool(args, "IsDaemon") ?? Jsonl.GetBool(args, "is_daemon") ?? false;
+                var hasCron = !string.IsNullOrWhiteSpace(cron);
                 return new PendingScheduleArgs(
-                    HasCron: !string.IsNullOrWhiteSpace(cron),
+                    HasCron: hasCron,
                     DurationSeconds: duration,
                     MaxIterations: maxLong is { } l and > 0 and <= int.MaxValue ? (int)l : null,
-                    HasTimerCondition: !string.IsNullOrWhiteSpace(condition));
+                    HasTimerCondition: !string.IsNullOrWhiteSpace(condition),
+                    IsDaemon: hasCron && isDaemon);
             }
         }
         return null;
@@ -790,7 +945,12 @@ public static class AntigravityScheduleTracker
         return null;
     }
 
-    private sealed record PendingScheduleArgs(bool HasCron, double? DurationSeconds, int? MaxIterations, bool HasTimerCondition);
+    private sealed record PendingScheduleArgs(
+        bool HasCron,
+        double? DurationSeconds,
+        int? MaxIterations,
+        bool HasTimerCondition,
+        bool IsDaemon);
 
     private sealed record PendingToolCall(string? CallId, string? KillTaskId);
 
@@ -799,13 +959,16 @@ public static class AntigravityScheduleTracker
         AntigravityScheduledTaskKind kind,
         DateTime createdAtUtc,
         double? durationSeconds,
-        int? maxIterations)
+        int? maxIterations,
+        bool isDaemon)
     {
         public string TaskId { get; } = taskId;
         public AntigravityScheduledTaskKind Kind { get; } = kind;
         public DateTime CreatedAtUtc { get; } = createdAtUtc;
         public double? DurationSeconds { get; } = durationSeconds;
         public int? MaxIterations { get; } = maxIterations;
+        public bool IsDaemon { get; } = isDaemon;
+        public DateTime LastHeartbeatUtc { get; set; } = createdAtUtc;
         public int TriggerCount { get; set; }
     }
 

@@ -33,6 +33,8 @@ internal static class ProcessSurfaceEngine
         "DeepSeek Harness", "node", "bun",
     };
 
+    private static readonly string[] MacAntigravityWanted = { "Antigravity", "agy" };
+
     /// 进程快照复用窗口（与原 AgentPresences.ProcessesReuseFor 保持一致，默认 2s）。
     internal static TimeSpan ReuseFor { get; set; } = TimeSpan.FromSeconds(2);
 
@@ -87,7 +89,7 @@ internal static class ProcessSurfaceEngine
     internal static IReadOnlyList<MacProcessEntry> ExcludeOwnMacProcesses(IReadOnlyList<MacProcessEntry> entries)
     {
         if (entries.Count == 0 || OwnProcesses.Snapshot().Count == 0) return entries;
-        var running = entries.Select(e => new AgentPresences.Running(e.Id, e.ParentId, e.Name, e.Path)).ToList();
+        var running = entries.Select(e => new AgentPresences.Running(e.Id, e.ParentId, e.Name, e.Path) { Started = e.Started }).ToList();
         var excluded = OwnProcesses.Excluded(() => running);
         return excluded.Count == 0 ? entries : entries.Where(e => !excluded.Contains(e.Id)).ToList();
     }
@@ -252,6 +254,82 @@ internal static class ProcessSurfaceEngine
         {
             return null;
         }
+    }
+
+    /// 返回当前运行中的 Antigravity / agy 宿主进程最早启动时间（UTC）：
+    /// - rootName 为 "antigravity-cli"（不区分大小写）时匹配 AgyCli，否则匹配 AntigravityApp；
+    /// - 多个同类主进程取 Min(Started)，避免 Electron 后启子进程误杀当前 AGY 实例早先挂起的定时任务。
+    internal static DateTime? AntigravityHostStartedAtUtc(string rootName)
+    {
+        var target = string.Equals(rootName, "antigravity-cli", StringComparison.OrdinalIgnoreCase)
+            ? AgentSurface.AgyCli
+            : AgentSurface.AntigravityApp;
+        try
+        {
+            if (WindowsSnapshotOverride is not null)
+                return AntigravityHostStartedAtUtcFromWindows(FilteredWindowsProcesses(), target);
+            if (MacSnapshotOverride is not null)
+                return AntigravityHostStartedAtUtcFromMac(ExcludeOwnMacProcesses(MacSnapshotOverride()), target, _ => null);
+            if (OperatingSystem.IsWindows())
+                return AntigravityHostStartedAtUtcFromWindows(FilteredWindowsProcesses(), target);
+            if (OperatingSystem.IsMacOS())
+                return AntigravityHostStartedAtUtcFromMac(FilteredMacProcesses(), target, MacProcesses.CommandLine);
+            return null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// 纯函数（Windows 侧）：从已过滤 OwnProcesses 的进程表中筛选归类为 target 的进程并取 Min(Started)。
+    internal static DateTime? AntigravityHostStartedAtUtcFromWindows(
+        IReadOnlyList<AgentPresences.Running> processes,
+        AgentSurface target)
+    {
+        DateTime? earliest = null;
+        foreach (var process in processes)
+        {
+            if (process.Started is not { } started) continue;
+            var (surface, _) = AgentSurfaces.Classify(process);
+            if (surface != target) continue;
+            if (earliest is null || started < earliest.Value) earliest = started;
+        }
+        return earliest;
+    }
+
+    /// 纯函数（macOS 侧）：从已过滤 OwnProcesses 的进程表中筛选经 ClassifyMac 单条归类为 target 的进程并取 Min(Started)。
+    internal static DateTime? AntigravityHostStartedAtUtcFromMac(
+        IReadOnlyList<MacProcessEntry> processes,
+        AgentSurface target,
+        Func<int, string?> readCommandLine)
+    {
+        DateTime? earliest = null;
+        var single = new MacProcessEntry[1];
+        foreach (var entry in processes)
+        {
+            if (entry.Started is not { } started) continue;
+            var normalizedPath = entry.Path?.Replace('\\', '/');
+            if (normalizedPath is not null
+                && normalizedPath.Contains(".app/Contents/Frameworks/", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            var fileName = ExtractPosixBaseName(normalizedPath);
+            var maybeAntigravity =
+                string.Equals(entry.Name, "agy", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(fileName, "agy", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(entry.Name, "Antigravity", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(fileName, "Antigravity", StringComparison.OrdinalIgnoreCase)
+                || MacAgentNames.Resolve(entry.Name, normalizedPath, MacAntigravityWanted) is not null;
+            if (!maybeAntigravity) continue;
+
+            single[0] = entry;
+            var reading = ClassifyMac(single, readCommandLine);
+            if (!reading.Open.Contains(target)) continue;
+            if (earliest is null || started < earliest.Value) earliest = started;
+        }
+        return earliest;
     }
 
     /// 同步产出完整统一快照（单次进程表复用）。
