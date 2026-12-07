@@ -268,72 +268,158 @@ enum SampleLooks {
     }
 }
 
-/// The words of the render fixtures: English as written, or Core's table when the render is in Chinese.
+/// The words of the render fixtures: resolved through Core's L10n table in both English and Chinese.
 enum RenderText {
     static var chinese = false
     private static var cache: [String: String] = [:]
 
     static func t(_ key: String, _ arguments: String...) -> String {
-        var text = key
-        if chinese {
-            if let known = cache[key] { text = known } else {
-                let reply = AppController.shared.bridge?.request("tr", ["keys": [key]]) ?? [:]
-                text = (reply["strings"] as? [String: String])?[key] ?? key
-                cache[key] = text
-            }
+        let cacheKey = "\(chinese ? "zh" : "en")|\(key)"
+        var text: String
+        if let known = cache[cacheKey] {
+            text = known
+        } else if let reply = AppController.shared.bridge?.request("tr", ["keys": [key]]),
+                  let value = (reply["strings"] as? [String: String])?[key] {
+            text = value
+            cache[cacheKey] = value
+        } else {
+            text = key
         }
         for (index, argument) in arguments.enumerated() { text = text.replacingOccurrences(of: "{\(index)}", with: argument) }
         return text
     }
 }
 
-/// Synthetic cards, as Core would send them.
+/// Synthetic cards, as Core would send them under the Model-First contract.
 enum Sample {
-    static func cards(_ list: [CardModel]) -> CardsModel { CardsModel(pixel: false, cards: list) }
+    static func cards(_ list: [CardModel]) -> CardsModel {
+        let isAll = list.count > 1
+        let pinned: PinnedQuotaModel? = isAll ? list.first.flatMap { first in
+            first.quotaSources.map { PinnedQuotaModel(provider: first.id, label: first.name, swatch: first.swatch, defaultLook: first.defaultLook, quota: $0) }
+        } : nil
+        let total: TokensModel? = isAll ? TokensModel(
+            label: RenderText.t("Total"),
+            today: RenderText.t("today") + " 1.5M",
+            todayNumber: "1.5M",
+            month: RenderText.t("{0} this month", "60.9M"),
+            monthNumber: "60.9M"
+        ) : nil
+        return CardsModel(
+            pixel: false,
+            summary: isAll ? RenderText.t("{0} need you", "1") + " · " + RenderText.t("{0} running (tasks)", "2") : nil,
+            urgentSummary: isAll ? RenderText.t("{0} need you", "1") : nil,
+            summaryState: isAll ? "waiting" : nil,
+            pinnedQuota: pinned,
+            totalTokens: total,
+            cards: list
+        )
+    }
 
     static func claude(_ skin: Skin) -> CardModel {
         let look = SampleLooks.look("claude", skin)
         return CardModel(
-            id: "claude", name: "Claude", swatch: look.swatch, look: look.id, defaultLook: true, phase: RenderText.t("Running commands"), detail: "Bash", plan: "MAX",
-            tasks: TasksModel(label: RenderText.t("Tasks"), text: RenderText.t("{0} running", "2"), number: "2"),
-            meters: [MeterModel(label: RenderText.t("5h"), value: "38%", shown: 0.38, used: 0.38, resets: RenderText.t("Resets {0}", RenderText.chinese ? "2 小时 10 分钟后" : "in 2h 10m")),
-                     MeterModel(label: RenderText.t("Week"), value: "12%", shown: 0.12, used: 0.12, resets: nil)],
+            id: "claude", name: "Claude", swatch: look.swatch, look: look.id, defaultLook: true,
+            phase: RenderText.t("Running commands"), detail: "Bash", away: nil, loading: false,
+            taskSummary: RenderText.t("{0} running (tasks)", "2"), taskSummaryState: "running",
+            taskRows: [
+                TaskRowModel(id: "host:claude", kind: "hostGroupHeader", depth: 0, name: "Claude", state: "running", word: "", activity: nil, object: nil, sourceBadge: nil, metrics: nil),
+                TaskRowModel(id: "s1", kind: "task", depth: 0, name: "Refactor bridge contract", state: "running", word: RenderText.t("Running commands (short)"),
+                             activity: RenderText.t("Running commands (card)"), object: "Bash", sourceBadge: nil,
+                             metrics: TaskMetricsModel(cache: 92, speed: "41", speedAveraged: false)),
+                TaskRowModel(id: "s1/sub1", kind: "task", depth: 1, name: "Run unit tests", state: "running", word: RenderText.t("Working (short)"), activity: nil, object: nil, sourceBadge: nil, metrics: nil),
+            ],
+            quotaSources: QuotaSourcesModel(
+                showsSourceHeaders: true, stale: false,
+                sources: [
+                    QuotaSourceModel(poolId: "claude", sourceLabel: "Claude", plan: "MAX", isNativeDirect: true, stale: false,
+                                     windows: [
+                                         QuotaWindowModel(label: RenderText.t("5h (card)"), value: "62%", ratio: 0.62, used: 0.38, warn: false),
+                                         QuotaWindowModel(label: RenderText.t("Wk"), value: "88%", ratio: 0.88, used: 0.12, warn: false),
+                                     ]),
+                    QuotaSourceModel(poolId: "agy-3p", sourceLabel: "Antigravity", plan: nil, isNativeDirect: false, stale: false,
+                                     windows: [
+                                         QuotaWindowModel(label: RenderText.t("5h (card)"), value: "75%", ratio: 0.75, used: 0.25, warn: false),
+                                         QuotaWindowModel(label: RenderText.t("Wk"), value: "90%", ratio: 0.90, used: 0.10, warn: false),
+                                     ]),
+                ]
+            ),
+            warnings: [],
             tokens: TokensModel(label: RenderText.t("Tokens"), today: RenderText.t("today") + " 1.2M", todayNumber: "1.2M", month: RenderText.t("{0} this month", "48M"), monthNumber: "48M"),
-            note: [], waiting: WaitingModel(more: 0, rows: []))
+            waiting: WaitingModel(more: 0, rows: [])
+        )
     }
 
     static func codex(_ skin: Skin) -> CardModel {
         let look = SampleLooks.look("codex", skin)
         let pixel = skin == .pixel
         return CardModel(
-            id: "codex", name: "Codex", swatch: look.swatch, look: look.id, defaultLook: true, phase: RenderText.t("Waiting for your approval"), detail: nil, plan: nil, tasks: nil,
-            meters: [MeterModel(label: RenderText.t("5h"), value: "93%", shown: 0.93, used: 0.93, resets: nil),
-                     MeterModel(label: RenderText.t("Week"), value: "61%", shown: 0.61, used: 0.61, resets: nil)],
+            id: "codex", name: "GPT", swatch: look.swatch, look: look.id, defaultLook: true,
+            phase: RenderText.t("Waiting for your approval"), detail: nil, away: nil, loading: false,
+            taskSummary: RenderText.t("{0} need you", "1"), taskSummaryState: "waiting",
+            taskRows: [
+                TaskRowModel(id: "c1", kind: "task", depth: 0, name: "Fix schema migration", state: "needsYou", word: RenderText.t("Needs OK (short)"),
+                             activity: RenderText.t("Waiting for your approval (card)"), object: nil, sourceBadge: nil, metrics: nil),
+            ],
+            quotaSources: QuotaSourcesModel(
+                showsSourceHeaders: false, stale: false,
+                sources: [
+                    QuotaSourceModel(poolId: "codex", sourceLabel: "Codex", plan: "PRO", isNativeDirect: true, stale: false,
+                                     windows: [
+                                         QuotaWindowModel(label: RenderText.t("5h (card)"), value: "7%", ratio: 0.07, used: 0.93, warn: true),
+                                         QuotaWindowModel(label: RenderText.t("Wk"), value: "39%", ratio: 0.39, used: 0.61, warn: false),
+                                     ]),
+                ]
+            ),
+            warnings: [],
             tokens: TokensModel(label: RenderText.t("Tokens"), today: RenderText.t("today") + " 310K", todayNumber: "310K", month: RenderText.t("{0} this month", "9.8M"), monthNumber: "9.8M"),
-            note: [],
             waiting: WaitingModel(more: 1, rows: [WaitingRowModel(title: "A session", word: RenderText.t(pixel ? "Approval" : "Needs OK"), kind: "approval"),
-                                                  WaitingRowModel(title: "Another session", word: RenderText.t(pixel ? "Question" : "Asking"), kind: "question")]))
+                                                  WaitingRowModel(title: "Another session", word: RenderText.t(pixel ? "Question" : "Asking"), kind: "question")])
+        )
     }
 
     static func antigravity(_ skin: Skin) -> CardModel {
         let look = SampleLooks.look("antigravity", skin)
         return CardModel(
-            id: "antigravity", name: "Antigravity", swatch: look.swatch, look: look.id, defaultLook: true, phase: RenderText.t("Idle"), detail: nil, plan: nil, tasks: nil,
-            meters: [MeterModel(label: RenderText.t("5h"), value: "20%", shown: 0.2, used: 0.2, resets: nil),
-                     MeterModel(label: RenderText.t("Week"), value: "—", shown: nil, used: nil, resets: RenderText.t("Awaiting sync")),
-                     MeterModel(label: "Argon", value: "7%", shown: 0.07, used: 0.07, resets: nil)],
+            id: "antigravity", name: "Gemini", swatch: look.swatch, look: look.id, defaultLook: true,
+            phase: RenderText.t("Idle"), detail: nil, away: nil, loading: false,
+            taskSummary: nil, taskSummaryState: nil,
+            taskRows: [],
+            quotaSources: QuotaSourcesModel(
+                showsSourceHeaders: false, stale: true,
+                sources: [
+                    QuotaSourceModel(poolId: "agy-gemini", sourceLabel: "AGY", plan: nil, isNativeDirect: true, stale: true,
+                                     windows: [
+                                         QuotaWindowModel(label: RenderText.t("5h (card)"), value: "80%", ratio: 0.80, used: 0.20, warn: false),
+                                         QuotaWindowModel(label: RenderText.t("Wk"), value: RenderText.t("syncing"), ratio: nil, used: nil, warn: false),
+                                     ]),
+                ]
+            ),
+            warnings: [RenderText.t("Quota updated {0}", RenderText.chinese ? "12分钟前" : "12 min ago")],
             tokens: TokensModel(label: RenderText.t("Tokens"), today: RenderText.t("Not scanned yet"), todayNumber: "", month: "—", monthNumber: ""),
-            note: [PhraseModel(text: RenderText.t("Quota updated {0}", RenderText.chinese ? "12分钟前" : "12 min ago"), lead: nil, numbers: ["12"])], waiting: WaitingModel(more: 0, rows: []))
+            waiting: WaitingModel(more: 0, rows: [])
+        )
     }
 
     static func kimi(_ skin: Skin) -> CardModel {
         let look = SampleLooks.look("kimi", skin)
         return CardModel(
-            id: "kimi", name: "Kimi", swatch: look.swatch, look: look.id, defaultLook: true, phase: RenderText.t(skin == .pixel ? "Sleeping" : "Resting"), detail: RenderText.t("In the tray"), plan: nil, tasks: nil,
-            meters: [MeterModel(label: RenderText.t("Month"), value: "44%", shown: 0.44, used: 0.44, resets: nil)],
+            id: "kimi", name: "Kimi", swatch: look.swatch, look: look.id, defaultLook: true,
+            phase: RenderText.t(skin == .pixel ? "Sleeping" : "Resting"), detail: RenderText.t("In the tray"), away: RenderText.t("In the tray"), loading: false,
+            taskSummary: nil, taskSummaryState: nil,
+            taskRows: [],
+            quotaSources: QuotaSourcesModel(
+                showsSourceHeaders: false, stale: false,
+                sources: [
+                    QuotaSourceModel(poolId: "kimi", sourceLabel: "Kimi", plan: nil, isNativeDirect: true, stale: false,
+                                     windows: [
+                                         QuotaWindowModel(label: RenderText.t("5h (card)"), value: "56%", ratio: 0.56, used: 0.44, warn: false),
+                                     ]),
+                ]
+            ),
+            warnings: [],
             tokens: TokensModel(label: RenderText.t("Tokens"), today: RenderText.t("today") + " 0", todayNumber: "0", month: RenderText.t("{0} this month", "3.1M"), monthNumber: "3.1M"),
-            note: [PhraseModel(text: RenderText.t("Kimi Code {0}% · Kimi app {1}%", "30", "14"), lead: RenderText.t("Month:"), numbers: ["30%", "14%"])],
-            waiting: WaitingModel(more: 0, rows: []))
+            waiting: WaitingModel(more: 0, rows: [])
+        )
     }
 
     static func all(_ skin: Skin) -> [CardModel] { [claude(skin), codex(skin), antigravity(skin), kimi(skin)] }

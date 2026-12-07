@@ -6,8 +6,9 @@ enum AppStrings {
     static let keys = [
         "Settings…", "Quit Limen", "Show drawer", "Hide drawer", "Lock position", "Unlock position",
         "Move to left edge", "Move to right edge", "Classic characters", "Pixel characters", "Character lines",
-        "Shown agents", "Look", "Locked in place.\nRight-click to unlock.",
+        "Shown models", "Shown agents", "Look", "Locked in place.\nRight-click to unlock.",
         "Today", "This month", "+{0} more",
+        "Idle", "All idle", "Reading sessions…", "Cache",
     ]
 
     private static let zh: [String: String] = [

@@ -9,19 +9,19 @@ using AgentIsland.Usage;
 namespace AgentIsland.Bridge;
 
 /// What the Mac drawer needs from Core, in one place: the Windows drawer's
-/// poll, dwell, rest and speech rules (DrawerWindow.Phases and .Speech), kept
-/// here so Swift only draws. Swift calls `frame` about twice a second with the
-/// facts only it knows (the clock, which bubbles are open, whether the hover
-/// card is up) and gets back each character's state, any bubble it should
-/// say, and the drawer's layout choices. Text is chosen here, in the language
-/// of the character's set (the Pixel set reads English), and a bubble only
-/// ever carries a stock line: never a session's name, never anything an agent
-/// wrote.
+/// poll, dwell, rest and speech rules (DrawerWindow.Phases, .Card and .Speech),
+/// kept here so Swift only draws. Swift calls `frame` about twice a second with
+/// the facts only it knows (the clock, which bubbles are open, whether the hover
+/// card is up) and gets back each model-family character's state, any bubble it
+/// should say, the tray tooltip, and the drawer's layout choices. Text is chosen
+/// here, in the app's language, and a bubble only ever carries a stock line:
+/// never a session's name, never anything an agent wrote.
 public static class AppModel
 {
     private const double MinDwellSeconds = 2;
     private const double SpeechGapSeconds = 20;
     private const double SpeechQuietAtStartSeconds = 8;
+    private const double ResetEdgeCheckSeconds = 30;
 
     private sealed class Bot
     {
@@ -43,13 +43,133 @@ public static class AppModel
     }
 
     private static readonly object Gate = new();
-    private static readonly List<Bot> Bots = DisplayProviders.All.Select(p => new Bot { Provider = p }).ToList();
+    // Six model-family characters only (no ghost Cursor Bot).
+    private static readonly List<Bot> Bots = DisplayProviders.All
+        .Where(p => p.HasCharacter())
+        .Select(p => new Bot { Provider = p })
+        .ToList();
     private static readonly Random Dice = new();
     private static readonly List<SessionEvent> Fresh = new();
+    private static SpeechRoutingGuard _speechGuard = new();
+    private static DrawerActivityFrame _activity = new(Array.Empty<(DisplayProvider, AgentPhase, string?, int)>());
+    private static IReadOnlyDictionary<DisplayProvider, string> _leadSessions = new Dictionary<DisplayProvider, string>();
     private static bool _started;
     private static IReadOnlyDictionary<TriggerTool, AgentPresence> _presence = new Dictionary<TriggerTool, AgentPresence>();
     private static double _presenceAt = double.NegativeInfinity;
+    private static double _metricsAt = double.NegativeInfinity;
+    private static double _resetEdgeAt = double.NegativeInfinity;
+    private static DateTimeOffset _lastResetCheck = DateTimeOffset.MinValue;
     private static double _clock;
+
+    // Test seams (strictly internal, cleared by ResetForTests).
+    internal static Func<IReadOnlyList<ScannedSession>>? SessionsOverride { get; set; }
+    internal static Func<IReadOnlyDictionary<string, PhaseReading>>? PhasesOverride { get; set; }
+    internal static Func<IReadOnlyDictionary<string, SessionMetrics>>? MetricsOverride { get; set; }
+    internal static Func<IReadOnlyList<SessionEvent>>? WaitingOverride { get; set; }
+    internal static Func<bool>? HasScannedOverride { get; set; }
+    internal static Func<bool>? IsOfflineOverride { get; set; }
+    internal static Func<QuotaPoolInput>? QuotaInputOverride { get; set; }
+    internal static Func<IReadOnlyDictionary<TriggerTool, AgentPresence>>? PresenceOverride { get; set; }
+    internal static Func<DateTimeOffset>? ClockOverride { get; set; }
+    internal static Func<DisplayProvider, IReadOnlyList<string>>? WarningsOverride { get; set; }
+    internal static Func<DisplayProvider, StatusTokens?>? TokensOverride { get; set; }
+
+    internal static void ResetForTests()
+    {
+        lock (Gate)
+        {
+            foreach (var bot in Bots)
+            {
+                bot.Phase = AgentPhase.Idle;
+                bot.Detail = null;
+                bot.Running = 0;
+                bot.PhaseSince = double.NegativeInfinity;
+                bot.Rest = null;
+                bot.LastSpoke = double.NegativeInfinity;
+                bot.Speech.Clear();
+                bot.Speech.Dismissed(0);
+                bot.PhaseLine = false;
+                bot.Seq = 0;
+                bot.PendingPhaseLine = false;
+                bot.TakeBack = false;
+            }
+            Fresh.Clear();
+            _speechGuard = new SpeechRoutingGuard();
+            _activity = new DrawerActivityFrame(Array.Empty<(DisplayProvider, AgentPhase, string?, int)>());
+            _leadSessions = new Dictionary<DisplayProvider, string>();
+            _started = false;
+            _presence = new Dictionary<TriggerTool, AgentPresence>();
+            _presenceAt = double.NegativeInfinity;
+            _metricsAt = double.NegativeInfinity;
+            _resetEdgeAt = double.NegativeInfinity;
+            _lastResetCheck = DateTimeOffset.MinValue;
+            _clock = 0;
+            SessionsOverride = null;
+            PhasesOverride = null;
+            MetricsOverride = null;
+            WaitingOverride = null;
+            HasScannedOverride = null;
+            IsOfflineOverride = null;
+            QuotaInputOverride = null;
+            PresenceOverride = null;
+            ClockOverride = null;
+            WarningsOverride = null;
+            TokensOverride = null;
+        }
+    }
+
+    internal static void EnqueueEventsForTests(IEnumerable<SessionEvent> events)
+    {
+        lock (Gate) Fresh.AddRange(events);
+    }
+
+    internal static (AgentPhase Phase, string? Detail) PhaseOf(DisplayProvider provider)
+    {
+        lock (Gate)
+        {
+            return Find(provider.Character()) is { } bot ? (bot.Phase, bot.Detail) : (AgentPhase.Idle, null);
+        }
+    }
+
+    internal static AgentPresence? RestOf(DisplayProvider provider)
+    {
+        lock (Gate)
+        {
+            return Find(provider.Character())?.Rest;
+        }
+    }
+
+    internal static IReadOnlyDictionary<TriggerTool, AgentPresence> PresenceSnapshot()
+    {
+        lock (Gate)
+        {
+            if (PresenceOverride is not null) return PresenceOverride();
+            return _presence.Count > 0 ? _presence : AgentPresences.Now();
+        }
+    }
+
+    internal static DateTimeOffset NowUtc() => ClockOverride?.Invoke() ?? DateTimeOffset.UtcNow;
+
+    internal static QuotaPoolInput CurrentQuotaInput(DateTimeOffset? now = null) =>
+        QuotaInputOverride?.Invoke() ?? QuotaPoolInput.FromStores(now);
+
+    internal static IReadOnlyList<ScannedSession> CurrentSessions() =>
+        SessionsOverride?.Invoke() ?? ActivityMonitor.Shared.Sessions;
+
+    private static IReadOnlyDictionary<string, PhaseReading> CurrentPhases() =>
+        PhasesOverride?.Invoke() ?? ActivityMonitor.Shared.Phases;
+
+    private static IReadOnlyDictionary<string, SessionMetrics> CurrentMetrics() =>
+        MetricsOverride?.Invoke() ?? SessionMetricsStore.Shared.Snapshot();
+
+    private static IReadOnlyList<SessionEvent> CurrentWaiting() =>
+        WaitingOverride?.Invoke() ?? ActivityMonitor.Shared.Waiting;
+
+    private static bool CurrentHasScanned() =>
+        HasScannedOverride?.Invoke() ?? ActivityMonitor.Shared.HasScanned;
+
+    private static bool CurrentIsOffline() =>
+        IsOfflineOverride?.Invoke() ?? ActivityMonitor.Shared.IsOffline;
 
     /// Starts Core's monitors, as the Windows app does at launch. Safe to call twice.
     public static string Start()
@@ -78,7 +198,7 @@ public static class AppModel
             lock (Gate) Fresh.AddRange(events);
         };
         ActivityMonitor.Shared.Start();
-        UsageStore.Shared.StartAutoRefresh();
+        QuotaCoordinator.Shared.StartAutoRefresh();
         CostStore.Shared.StartAutoRefresh();
         return Ok();
     }
@@ -111,7 +231,9 @@ public static class AppModel
                 case "shown":
                     if (DisplayProviders.Parse(property.Value.GetProperty("id").GetString()) is { } who)
                     {
-                        ProviderVisibilityStore.Shared.SetShown(who, property.Value.GetProperty("on").GetBoolean());
+                        // Probe-isolation invariant: strictly toggle model drawer slot visibility
+                        // without touching ProviderVisibilityStore host probes or cross-host quota pools.
+                        store.SetModelShown(who, property.Value.GetProperty("on").GetBoolean());
                     }
                     break;
                 case "look":
@@ -139,23 +261,28 @@ public static class AppModel
             _clock = now;
             var shown = !request.TryGetProperty("shown", out var s) || s.ValueKind != JsonValueKind.False;
             var cardOpen = request.TryGetProperty("cardOpen", out var c) && c.ValueKind == JsonValueKind.True;
-            var cardBot = request.TryGetProperty("cardBot", out var cb) && cb.ValueKind == JsonValueKind.String ? DisplayProviders.Parse(cb.GetString()) : null;
+            var cardBot = request.TryGetProperty("cardBot", out var cb) && cb.ValueKind == JsonValueKind.String ? DisplayProviders.Parse(cb.GetString())?.Character() : null;
             var open = Names(request, "bubbles");
             foreach (var name in Names(request, "dismissed"))
             {
-                if (DisplayProviders.Parse(name) is { } who && Find(who) is { } gone) gone.Speech.Dismissed(now);
+                if (DisplayProviders.Parse(name) is { } who && Find(who.Character()) is { } gone) gone.Speech.Dismissed(now);
             }
 
             var pixel = IsPixel;
             var theme = DrawerStore.Shared.Theme;
-            CoreProfile.Time("frame: poll", () => Poll(now, pixel));
+            var utcNow = NowUtc();
+            var quotaInput = CurrentQuotaInput(utcNow);
+            CoreProfile.Time("frame: poll", () => Poll(now, utcNow, cardOpen, quotaInput));
 
-            var visibility = ProviderVisibilityStore.Shared;
-            var visible = DrawerVisibility.Characters(Bots.ToDictionary(b => b.Provider, b => visibility.IsShown(b.Provider)));
-            var order = DrawerStore.Shared.Order.ToList();
-            var waiting = ActivityMonitor.Shared.Waiting.Select(w => w.Key).ToHashSet(StringComparer.Ordinal);
-            DispatchEvents(now, shown, cardOpen, cardBot, visible);
+            var sessions = CurrentSessions();
+            var visible = VisibleCharacters(sessions, quotaInput, utcNow);
+            var order = DrawerStore.Shared.Order.Where(p => p.HasCharacter()).ToList();
+            var waitingList = CurrentWaiting();
+            var waitingByCharacter = RoutedActivity.WaitingKeysByCharacter(waitingList);
+            var allWaitingKeys = waitingList.Select(w => w.Key).ToHashSet(StringComparer.Ordinal);
+            DispatchEvents(now, shown, cardOpen, cardBot, visible, allWaitingKeys);
             var rules = pixel ? SpeechRules.Pixel : SpeechRules.Classic;
+            var trayTooltip = BuildTrayTooltip(order, visible, sessions, quotaInput);
 
             return Json.Write(json =>
             {
@@ -171,6 +298,7 @@ public static class AppModel
                 json.WriteBoolean("speechBubbles", store.SpeechBubbles);
                 json.WriteBoolean("chinese", L10n.IsChinese);
                 json.WriteString("display", IslandTargetDisplayStore.Shared.Choice);
+                json.WriteString("trayTooltip", trayTooltip);
                 json.WriteStartArray("order");
                 foreach (var provider in order) json.WriteStringValue(provider.RawValue());
                 json.WriteEndArray();
@@ -179,9 +307,12 @@ public static class AppModel
                 {
                     var provider = bot.Provider;
                     var look = LookCatalog.Of(theme, provider);
+                    var botWaiting = waitingByCharacter.TryGetValue(provider, out var set)
+                        ? (IReadOnlySet<string>)set
+                        : EmptyStringSet;
                     json.WriteStartObject();
                     json.WriteString("id", provider.RawValue());
-                    json.WriteString("name", ProviderIdentity.DisplayName(provider));
+                    json.WriteString("name", ProviderIdentity.ModelDisplayName(provider));
                     json.WriteString("kind", DrawerLooks.Kind(provider));
                     json.WriteBoolean("visible", visible[provider]);
                     json.WriteString("look", look.Id);
@@ -197,13 +328,70 @@ public static class AppModel
                     json.WriteNumber("running", bot.Running);
                     json.WriteNumber("seq", bot.Seq);
                     if (bot.Detail is { } detail) json.WriteString("detail", detail);
-                    WriteSpeech(json, bot, now, shown, cardOpen, cardBot, open.Contains(provider.RawValue()), rules, waiting, visible[provider], pixel);
+                    WriteSpeech(json, bot, now, shown, cardOpen, cardBot, open.Contains(provider.RawValue()), rules, botWaiting, visible[provider], pixel);
                     json.WriteEndObject();
                 }
                 json.WriteEndArray();
             });
         }
     }
+
+    private static readonly HashSet<string> EmptyStringSet = new(StringComparer.Ordinal);
+
+    internal static IReadOnlyDictionary<DisplayProvider, bool> VisibleCharacters(
+        IReadOnlyList<ScannedSession> sessions,
+        QuotaPoolInput quotaInput,
+        DateTimeOffset now)
+    {
+        var store = DrawerStore.Shared;
+        var visibility = ProviderVisibilityStore.Shared;
+        var presence = PresenceOverride?.Invoke() ?? _presence;
+        var requested = RoutedActivity.VisibleCharacters(
+            DisplayProviders.All,
+            visibility.IsShown,
+            store.IsModelHidden,
+            sessions,
+            presence,
+            now,
+            p => StatusTaskRows.HasLinkedCrossHostQuota(p, quotaInput),
+            store.IsModelPinned);
+        return DrawerVisibility.Characters(requested);
+    }
+
+    private static string BuildTrayTooltip(
+        IReadOnlyList<DisplayProvider> order,
+        IReadOnlyDictionary<DisplayProvider, bool> visible,
+        IReadOnlyList<ScannedSession> sessions,
+        QuotaPoolInput quotaInput)
+    {
+        var worst = ActivityState.Idle;
+        foreach (var session in LatestSessions(sessions))
+        {
+            var target = ModelFamilyRouter.Route(session.Tool, session.Model);
+            if (!visible.TryGetValue(target, out var isShown) || !isShown) continue;
+            if (session.Status > worst) worst = session.Status;
+        }
+        var visibleModels = new List<(DisplayProvider Provider, StatusQuota? Quota)>();
+        foreach (var provider in order)
+        {
+            if (!provider.HasCharacter() || !visible.TryGetValue(provider, out var isShown) || !isShown) continue;
+            visibleModels.Add((provider, StatusTaskRows.ResolveQuota(provider, quotaInput)));
+        }
+        return StatusCards.BuildTrayTooltip(visibleModels, worst, quotaInput.ShowsRemaining);
+    }
+
+    internal static IEnumerable<ScannedSession> LatestSessions(IEnumerable<ScannedSession> sessions) =>
+        sessions.Select((session, index) => (Session: session, Key: !string.IsNullOrWhiteSpace(session.SessionId)
+                ? "id:" + session.SessionId
+                : !string.IsNullOrWhiteSpace(session.TranscriptPath)
+                    ? "path:" + session.TranscriptPath.Replace('/', '\\').ToUpperInvariant()
+                    : "unknown:" + index))
+            .GroupBy(item => (item.Session.Tool, item.Key))
+            .Select(group => group.Select(item => item.Session)
+                .OrderByDescending(s => s.Modified)
+                .ThenByDescending(s => s.Status is ActivityState.Idle or ActivityState.NeedsYou or ActivityState.AuthRequired)
+                .ThenByDescending(s => s.Status)
+                .First());
 
     private static HashSet<string> Names(JsonElement request, string property)
     {
@@ -220,42 +408,49 @@ public static class AppModel
 
     private static Bot? Find(DisplayProvider provider) => Bots.FirstOrDefault(b => b.Provider == provider);
 
-    /// The activity of every agent, with a phase held for its dwell unless a
+    /// The activity of every model family, with a phase held for its dwell unless a
     /// more urgent one outranks it.
-    private static void Poll(double now, bool pixel)
+    private static void Poll(double now, DateTimeOffset at, bool cardOpen, QuotaPoolInput quotaInput)
     {
-        var monitor = ActivityMonitor.Shared;
-        var at = DateTimeOffset.UtcNow;
-        var jobs = Bots.Select(b =>
+        if (PresenceOverride is not null)
         {
-            var tool = b.Provider.ToTriggerTool();
-            var thread = monitor.ThreadFor(tool);
-            return (Bot: b, Tool: tool, State: monitor.StateFor(tool), Path: thread?.TranscriptPath,
-                Running: monitor.RunningFor(tool), Prompt: thread?.PendingPrompt, TurnFailed: thread?.TurnFailed ?? false);
-        }).ToList();
-        if (now - _presenceAt >= 1)
+            _presence = PresenceOverride();
+            _presenceAt = now;
+        }
+        else if (now - _presenceAt >= 1)
         {
             _presence = CoreProfile.Time("frame: presence", () => AgentPresences.Now());
             _presenceAt = now;
         }
-        var results = new List<(Bot Bot, AgentPhase Phase, string? Detail, int Running)>();
-        foreach (var job in jobs)
+
+        if (_started && now - _resetEdgeAt >= ResetEdgeCheckSeconds)
         {
-            var reading = job.Prompt ?? (job.State is ActivityState.Working or ActivityState.NetworkTrouble or ActivityState.NeedsYou
-                && job.Path is { } path
-                ? SafeClassify(job.Tool, path, at)
-                : null);
-            var phase = AgentPhases.Combine(job.State, reading, job.TurnFailed);
-            var detail = reading is { } r && r.Phase == phase ? r.Detail : null;
-            if (phase == AgentPhase.NetworkTrouble && detail is null && monitor.IsOffline) detail = L10n.Tr("No internet connection");
-            results.Add((job.Bot, phase, detail, job.Running));
+            var prev = _lastResetCheck;
+            _lastResetCheck = at;
+            _resetEdgeAt = now;
+            if (prev != DateTimeOffset.MinValue)
+            {
+                QuotaCoordinator.Shared.CheckResetEdges(prev, at);
+            }
         }
-        var frame = new DrawerActivityFrame(results.Select(r => (r.Bot.Provider, r.Phase, r.Detail, r.Running)));
+
+        var sessions = CurrentSessions();
+        if (cardOpen && MetricsOverride is null && now - _metricsAt >= SessionMetricsStore.Interval.TotalSeconds)
+        {
+            _metricsAt = now;
+            SessionMetricsStore.Shared.Refresh(sessions);
+        }
+
+        var evaluation = RoutedActivity.EvaluateByModel(sessions, at, CurrentIsOffline(), SafeClassify);
+        _activity = evaluation.Frame;
+        _leadSessions = evaluation.LeadSessions;
+
         foreach (var bot in Bots)
         {
-            var activity = frame.ForCharacter(bot.Provider);
+            var activity = _activity.ForCharacter(bot.Provider);
             bot.Running = activity.Running;
-            Offer(bot, activity.Phase, activity.Detail, now, activity.Phase == AgentPhase.Idle ? Away(bot) : null);
+            Offer(bot, activity.Phase, activity.Detail, now,
+                activity.Phase == AgentPhase.Idle ? Away(bot, sessions, at, quotaInput) : null);
         }
     }
 
@@ -292,28 +487,62 @@ public static class AppModel
         bot.PendingPhaseLine = BotLines.Speaks(phase);
     }
 
-    private static AgentPresence? Away(Bot bot)
+    private static AgentPresence? Away(
+        Bot bot,
+        IReadOnlyList<ScannedSession> sessions,
+        DateTimeOffset now,
+        QuotaPoolInput quotaInput) =>
+        RoutedActivity.Away(
+            bot.Provider,
+            sessions,
+            _presence,
+            now,
+            p => StatusTaskRows.SupplyingCrossHostTools(p, quotaInput),
+            p => ProviderVisibilityStore.Shared.IsDetected(p.Character()),
+            isModelPinned: null);
+
+    internal static string RestDetail(
+        AgentPresence rest,
+        DisplayProvider character,
+        QuotaPoolInput quotaInput,
+        DateTimeOffset now)
     {
-        var tools = bot.Provider == DisplayProvider.Grok ? new[] { TriggerTool.Grok, TriggerTool.Cursor } : new[] { bot.Provider.ToTriggerTool() };
-        var most = tools.Select(tool => _presence.TryGetValue(tool, out var presence) ? presence : AgentPresence.Open).Min();
-        return most == AgentPresence.Open ? null : most;
+        var canonical = character.Character();
+        var nativeDetected = ProviderVisibilityStore.Shared.IsDetected(canonical);
+        var hasEffectiveHost = true;
+        if (rest == AgentPresence.Closed)
+        {
+            hasEffectiveHost = RoutedActivity.HasEffectiveHost(
+                canonical,
+                CurrentSessions(),
+                now,
+                p => StatusTaskRows.SupplyingCrossHostTools(p, quotaInput),
+                p => ProviderVisibilityStore.Shared.IsDetected(p.Character()));
+        }
+        return RoutedActivity.RestDetail(rest, canonical, hasEffectiveHost, GrokBot.Installed, nativeDetected);
     }
 
-    /// Fresh session events go to their character's queue unless it may not
-    /// speak right now (lines off, drawer hidden, card open, still starting).
+    /// Fresh session events route by model family with global cross-character deduplication
+    /// via SpeechRoutingGuard, unless the target character may not speak right now.
     private static void DispatchEvents(double now, bool shown, bool cardOpen, DisplayProvider? cardBot,
-        IReadOnlyDictionary<DisplayProvider, bool> visible)
+        IReadOnlyDictionary<DisplayProvider, bool> visible, IReadOnlySet<string> activeWaitingKeys)
     {
-        if (Fresh.Count == 0) return;
-        var rules = IsPixel ? SpeechRules.Pixel : SpeechRules.Classic;
-        foreach (var item in Fresh)
+        if (Fresh.Count > 0)
         {
-            var character = item.Tool.ToDisplayProvider().Character();
-            if (Find(character) is not { } bot || !MaySpeak(bot, now, shown, cardOpen, cardBot, visible[bot.Provider])) continue;
-            bot.Speech.Rules = rules;
-            bot.Speech.Add(item);
+            var rules = IsPixel ? SpeechRules.Pixel : SpeechRules.Classic;
+            foreach (var item in Fresh)
+            {
+                _speechGuard.TryEnqueue(item, character =>
+                {
+                    if (Find(character) is not { } bot) return null;
+                    if (!MaySpeak(bot, now, shown, cardOpen, cardBot, visible[bot.Provider])) return null;
+                    bot.Speech.Rules = rules;
+                    return bot.Speech;
+                });
+            }
+            Fresh.Clear();
         }
-        Fresh.Clear();
+        _speechGuard.Prune(activeWaitingKeys);
     }
 
     private static bool MaySpeak(Bot bot, double now, bool shown, bool cardOpen, DisplayProvider? cardBot, bool visible) =>
@@ -416,36 +645,122 @@ public static class AppModel
     {
         lock (Gate)
         {
-            var only = request.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String ? DisplayProviders.Parse(id.GetString()) : null;
+            var only = request.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
+                ? DisplayProviders.Parse(id.GetString())?.Character()
+                : null;
             var theme = DrawerStore.Shared.Theme;
             var pixel = theme == CharacterTheme.Pixel;
-            var visibility = ProviderVisibilityStore.Shared;
-            var visible = DrawerVisibility.Characters(Bots.ToDictionary(b => b.Provider, b => visibility.IsShown(b.Provider)));
-            var order = DrawerStore.Shared.Order.ToList();
-            var sections = Bots.Where(b => visible[b.Provider] && (only is null || b.Provider == only))
+            var now = NowUtc();
+            var quotaInput = CurrentQuotaInput(now);
+            var sessions = CurrentSessions();
+            var visible = VisibleCharacters(sessions, quotaInput, now);
+            var order = DrawerStore.Shared.Order.Where(p => p.HasCharacter()).ToList();
+            var sections = Bots
+                .Where(b => visible[b.Provider] && (only is null || b.Provider == only))
                 .OrderBy(b => order.IndexOf(b.Provider))
                 .ToList();
+
+            var built = sections
+                .Select(bot => (Bot: bot, Card: BuildCard(bot, theme, sessions, quotaInput, now)))
+                .ToList();
+
             return Json.Write(json =>
             {
                 json.WriteBoolean("pixel", pixel);
+                if (only is null)
+                {
+                    var allRows = built.SelectMany(entry => entry.Card.TaskRows).ToList();
+                    var tally = StatusTaskRows.Tally(allRows);
+                    json.WriteString("summary", StatusTaskRows.Summary(allRows, urgentOnly: false));
+                    json.WriteString("urgentSummary", StatusTaskRows.Summary(allRows, urgentOnly: true));
+                    json.WriteString("summaryState", TallyState(tally));
+
+                    var candidates = built.Select(entry => (
+                        entry.Card.Provider,
+                        HasActiveSession: entry.Card.TaskRows.Count > 0 || entry.Bot.Running > 0 || entry.Bot.Phase != AgentPhase.Idle,
+                        entry.Card.Quota));
+                    if (StatusTaskRows.PickPinnedPanelQuota(candidates) is { } picked)
+                    {
+                        var pinnedLook = LookCatalog.Of(theme, picked.Provider);
+                        json.WriteStartObject("pinnedQuota");
+                        json.WriteString("provider", picked.Provider.RawValue());
+                        json.WriteString("label", picked.Label);
+                        json.WriteNumber("swatch", pinnedLook.Swatch);
+                        json.WriteBoolean("defaultLook", pinnedLook == LookCatalog.For(theme, picked.Provider)[0]);
+                        WriteQuotaSources(json, "quota", picked.Quota);
+                        json.WriteEndObject();
+                    }
+
+                    var total = StatusTaskRows.Total(
+                        CostStore.ModelFamilies.Select(CostStore.Shared.TotalsForModel),
+                        TokenCountModeStore.Shared.Mode,
+                        now);
+                    WriteTokens(json, "totalTokens", total);
+                }
+
                 json.WriteStartArray("cards");
-                foreach (var bot in sections) WriteCard(json, bot, theme);
+                foreach (var (bot, card) in built) WriteCard(json, bot, card, theme);
                 json.WriteEndArray();
             });
         }
     }
 
-    private static void WriteCard(Utf8JsonWriter json, Bot bot, CharacterTheme theme)
+    private static StatusCard BuildCard(
+        Bot bot,
+        CharacterTheme theme,
+        IReadOnlyList<ScannedSession> sessions,
+        QuotaPoolInput quotaInput,
+        DateTimeOffset now)
     {
-        var waitingEvents = ActivityMonitor.Shared.Waiting.Where(w => w.Tool.ToDisplayProvider().Character() == bot.Provider);
-        var waiting = theme == CharacterTheme.Pixel ? StatusWaitingList.Of(waitingEvents) : StatusWaitingList.ForClassic(waitingEvents, DateTimeOffset.UtcNow);
-        var card = StatusCards.For(bot.Provider, bot.Phase, bot.Detail, bot.Running) with
+        var waitingEvents = CurrentWaiting().Where(w => ModelFamilyRouter.Route(w.Tool, w.Model) == bot.Provider);
+        var waiting = theme == CharacterTheme.Pixel
+            ? StatusWaitingList.Of(waitingEvents)
+            : StatusWaitingList.ForClassic(waitingEvents, now);
+        var warnings = WarningsOverride?.Invoke(bot.Provider)
+            ?? (AgentReports.ForHost(bot.Provider).Warning is { } hostWarning ? new[] { hostWarning } : Array.Empty<string>());
+        var tokens = TokensOverride is not null ? TokensOverride(bot.Provider) : StatusCards.TokensForModel(bot.Provider);
+        var card = new StatusCard(
+            bot.Provider,
+            ProviderIdentity.ModelDisplayName(bot.Provider),
+            DrawerLooks.CardPhase(bot.Phase, bot.Rest is not null, theme),
+            bot.Detail,
+            StatusCards.Tasks(bot.Running),
+            Array.Empty<StatusMeter>(),
+            tokens,
+            Array.Empty<StatusPhrase>())
         {
-            Phase = DrawerLooks.CardPhase(bot.Phase, false, theme),
+            TaskRows = TasksFor(bot, theme, sessions, now),
+            Quota = StatusTaskRows.ResolveQuota(bot.Provider, quotaInput),
+            Loading = !CurrentHasScanned(),
+            Warnings = warnings,
+            Away = bot.Rest is { } rest ? RestDetail(rest, bot.Provider, quotaInput, now) : null,
             Waiting = waiting,
         };
-        if (bot.Rest is { } rest) card = card with { Phase = DrawerLooks.CardPhase(bot.Phase, true, theme), Detail = RestDetail(rest, bot.Provider) };
+        return RoutedActivity.SanitizeCardForRouting(
+            card, ProviderVisibilityStore.Shared.IsDetected(bot.Provider.Character()));
+    }
 
+    private static IReadOnlyList<StatusTaskRow> TasksFor(
+        Bot bot,
+        CharacterTheme theme,
+        IReadOnlyList<ScannedSession> sessions,
+        DateTimeOffset now)
+    {
+        var routed = sessions.Where(s => ModelFamilyRouter.Route(s.Tool, s.Model) == bot.Provider);
+        var phases = new Dictionary<string, PhaseReading>(CurrentPhases(), StringComparer.Ordinal);
+        if (bot.Rest is null && bot.Phase != AgentPhase.Idle
+            && _activity.ForCharacter(bot.Provider).Phase == bot.Phase
+            && _leadSessions.TryGetValue(bot.Provider, out var leadId))
+        {
+            phases[leadId] = new PhaseReading(bot.Phase, bot.Detail, null);
+        }
+        return StatusTaskRows.Build(
+            routed, phases, now, theme == CharacterTheme.Pixel,
+            CurrentMetrics(), bot.Provider);
+    }
+
+    private static void WriteCard(Utf8JsonWriter json, Bot bot, StatusCard card, CharacterTheme theme)
+    {
         var look = LookCatalog.Of(theme, bot.Provider);
         json.WriteStartObject();
         json.WriteString("id", bot.Provider.RawValue());
@@ -454,50 +769,56 @@ public static class AppModel
         json.WriteString("look", look.Id);
         json.WriteBoolean("defaultLook", look == LookCatalog.For(theme, bot.Provider)[0]);
         json.WriteString("phase", card.Phase);
-        if (card.Detail is { } detail) json.WriteString("detail", detail);
-        if (card.Plan is { } plan) json.WriteString("plan", plan);
-        if (card.Tasks is { } tasks)
+        var detail = bot.Rest is not null ? card.Away : card.Detail;
+        if (detail is not null) json.WriteString("detail", detail);
+        if (card.Away is { } away) json.WriteString("away", away);
+        json.WriteBoolean("loading", card.Loading);
+        if (card.TaskRows.Count > 0)
         {
-            json.WriteStartObject("tasks");
-            json.WriteString("label", tasks.Label);
-            json.WriteString("text", tasks.Text);
-            json.WriteString("number", tasks.Number);
-            json.WriteEndObject();
+            var tally = StatusTaskRows.Tally(card.TaskRows);
+            json.WriteString("taskSummary", StatusTaskRows.Summary(card.TaskRows, urgentOnly: true));
+            json.WriteString("taskSummaryState", TallyState(tally));
         }
-        json.WriteStartArray("meters");
-        foreach (var meter in card.Meters)
+
+        json.WriteStartArray("taskRows");
+        foreach (var row in card.TaskRows)
         {
             json.WriteStartObject();
-            json.WriteString("label", meter.CardLabel);
-            json.WriteString("value", meter.Value);
-            if (meter.Shown is { } shown) json.WriteNumber("shown", shown);
-            if (meter.Used is { } used) json.WriteNumber("used", used);
-            if (meter.Resets is { } resets) json.WriteString("resets", resets);
+            json.WriteString("id", row.Id);
+            json.WriteString("kind", RowKindName(row.Kind));
+            json.WriteNumber("depth", row.Depth);
+            json.WriteString("name", row.Name);
+            json.WriteString("state", TaskStateName(row.State));
+            json.WriteString("word", row.Word);
+            if (row.Activity is { } activity) json.WriteString("activity", activity);
+            if (row.Object is { } obj) json.WriteString("object", obj);
+            if (row.SourceBadge is { } badge) json.WriteString("sourceBadge", badge);
+            if (row.Metrics is { } metrics)
+            {
+                json.WriteStartObject("metrics");
+                if (metrics.CachePercent is { } cache) json.WriteNumber("cache", cache);
+                if (metrics.Speed is { } speed) json.WriteString("speed", speed);
+                json.WriteBoolean("speedAveraged", metrics.SpeedAveraged);
+                json.WriteEndObject();
+            }
             json.WriteEndObject();
         }
         json.WriteEndArray();
+
+        if (card.Quota is { Sources.Count: > 0 } quota)
+        {
+            WriteQuotaSources(json, "quotaSources", quota);
+        }
+
+        json.WriteStartArray("warnings");
+        foreach (var warning in card.Warnings) json.WriteStringValue(warning);
+        json.WriteEndArray();
+
         if (card.Tokens is { } tokens)
         {
-            json.WriteStartObject("tokens");
-            json.WriteString("label", tokens.Label);
-            json.WriteString("today", tokens.Today);
-            json.WriteString("todayNumber", tokens.TodayNumber);
-            json.WriteString("month", tokens.Month);
-            json.WriteString("monthNumber", tokens.MonthNumber);
-            json.WriteEndObject();
+            WriteTokens(json, "tokens", tokens);
         }
-        json.WriteStartArray("note");
-        foreach (var phrase in card.Note)
-        {
-            json.WriteStartObject();
-            json.WriteString("text", phrase.Text);
-            if (phrase.Lead is { } lead) json.WriteString("lead", lead);
-            json.WriteStartArray("numbers");
-            foreach (var number in phrase.Numbers) json.WriteStringValue(number);
-            json.WriteEndArray();
-            json.WriteEndObject();
-        }
-        json.WriteEndArray();
+
         json.WriteStartObject("waiting");
         json.WriteNumber("more", card.Waiting.More);
         json.WriteStartArray("rows");
@@ -514,12 +835,70 @@ public static class AppModel
         json.WriteEndObject();
     }
 
-    private static string RestDetail(AgentPresence rest, DisplayProvider character) => L10n.Tr(rest switch
+    private static void WriteQuotaSources(Utf8JsonWriter json, string propertyName, StatusQuota quota)
     {
-        AgentPresence.Closed => AgentPresences.ClosedLine(character, GrokBot.Installed),
-        AgentPresence.Minimized => "Minimized",
-        _ => "In the tray",
-    });
+        json.WriteStartObject(propertyName);
+        json.WriteBoolean("showsSourceHeaders", quota.ShowsSourceHeaders);
+        json.WriteBoolean("stale", quota.Stale);
+        json.WriteStartArray("sources");
+        foreach (var source in quota.Sources)
+        {
+            json.WriteStartObject();
+            json.WriteString("poolId", source.PoolId);
+            json.WriteString("sourceLabel", source.SourceLabel);
+            if (source.Plan is { Length: > 0 } plan) json.WriteString("plan", plan);
+            json.WriteBoolean("isNativeDirect", source.IsNativeDirect);
+            json.WriteBoolean("stale", source.Stale);
+            json.WriteStartArray("windows");
+            foreach (var window in source.Windows)
+            {
+                json.WriteStartObject();
+                json.WriteString("label", window.Label);
+                json.WriteString("value", window.Value);
+                if (window.DisplayRatio is { } ratio && double.IsFinite(ratio)) json.WriteNumber("ratio", ratio);
+                if (window.Used is { } used && double.IsFinite(used)) json.WriteNumber("used", used);
+                json.WriteBoolean("warn", window.Warn);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        json.WriteEndArray();
+        json.WriteEndObject();
+    }
+
+    private static void WriteTokens(Utf8JsonWriter json, string propertyName, StatusTokens tokens)
+    {
+        json.WriteStartObject(propertyName);
+        json.WriteString("label", tokens.Label);
+        json.WriteString("today", tokens.Today);
+        json.WriteString("todayNumber", tokens.TodayNumber);
+        json.WriteString("month", tokens.Month);
+        json.WriteString("monthNumber", tokens.MonthNumber);
+        json.WriteEndObject();
+    }
+
+    private static string TallyState(StatusTally tally) =>
+        tally.Errors > 0 ? "error"
+        : tally.Waiting > 0 ? "waiting"
+        : tally.Running > 0 ? "running"
+        : "idle";
+
+    private static string RowKindName(StatusRowKind kind) => kind switch
+    {
+        StatusRowKind.MoreSubtasks => "moreSubtasks",
+        StatusRowKind.MoreConversations => "moreConversations",
+        StatusRowKind.HostGroupHeader => "hostGroupHeader",
+        _ => "task",
+    };
+
+    private static string TaskStateName(StatusTaskState state) => state switch
+    {
+        StatusTaskState.NeedsYou => "needsYou",
+        StatusTaskState.Error => "error",
+        StatusTaskState.Done => "done",
+        _ => "running",
+    };
 
     /// A character's fidgets in a look: {"method":"look","id":"claude"} is answered by Swift's own
     /// engine; this only lists the catalog: {"method":"looks","id":"claude","theme":"pixel"}.

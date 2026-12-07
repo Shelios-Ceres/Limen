@@ -205,6 +205,18 @@ public static class BridgeApi
             json.WriteBoolean("cursorDatabase", File.Exists(IslandPaths.CursorStateDb));
             json.WriteEndObject();
 
+            var agyStore = AntigravityUsageStore.Shared;
+            var agyProbeEnabled = OperatingSystem.IsWindows();
+            var agyReason = agyProbeEnabled
+                ? (agyStore.ErrorCaption is { Length: > 0 } err ? SafeCaption(err) : "ok")
+                : "PlatformUnsupported";
+            json.WriteStartObject("antigravity");
+            json.WriteString("platform", OperatingSystem.IsMacOS() ? "macos" : OperatingSystem.IsWindows() ? "windows" : "other");
+            json.WriteString("circuit", agyStore.Circuit.ToString());
+            json.WriteBoolean("probeEnabled", agyProbeEnabled);
+            json.WriteString("reason", agyReason);
+            json.WriteEndObject();
+
             json.WriteStartObject("tokens30d");
             foreach (var (name, scan) in Readers())
             {

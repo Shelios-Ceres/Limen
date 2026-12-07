@@ -55,6 +55,9 @@ enum DiagnosticReport {
         let credentials = report["credentials"] as? [String: Any] ?? [:]
         lines.append("Claude login: \(value(credentials["claudeLoginSource"])) plan \(value(credentials["claudePlan"]))")
         lines.append("Codex auth file: \(value(credentials["codexAuthFile"])), Grok auth file: \(value(credentials["grokAuthFile"])), Cursor database: \(value(credentials["cursorDatabase"]))")
+        if let agy = report["antigravity"] as? [String: Any] {
+            lines.append("Antigravity probe: platform \(value(agy["platform"])), circuit \(value(agy["circuit"])), enabled \(value(agy["probeEnabled"])), reason \(value(agy["reason"]))")
+        }
         let tokens = report["tokens30d"] as? [String: Any] ?? [:]
         for name in tokens.keys.sorted() {
             let entry = tokens[name] as? [String: Any] ?? [:]
@@ -180,13 +183,15 @@ enum SelfTest {
         bridge.request("windows", WindowSnapshot.request())
         check("appStart", bridge.request("appStart")["ok"] as? Bool == true)
         let frame = FrameModel.from(bridge.request("frame", ["now": 9.0, "shown": true]))
-        check("frame decodes", frame != nil, "\(frame?.bots.count ?? 0) characters, \(frame?.shownBots.count ?? 0) shown")
+        check("frame decodes", frame != nil && frame?.bots.count == 6, "\(frame?.bots.count ?? 0) models, \(frame?.shownBots.count ?? 0) shown")
+        check("frame trayTooltip present", !(frame?.trayTooltip?.isEmpty ?? true), frame?.trayTooltip ?? "missing")
         let cards = CardsModel.from(bridge.request("card", [:]))
         check("cards decode", cards != nil, "\(cards?.cards.count ?? 0) sections")
         let settings = SettingsModel.from(bridge.request("settings", ["english": true]))
-        check("settings decode", settings != nil, "\(settings?.agents.count ?? 0) agents")
+        check("settings decode", settings != nil && settings?.models.count == 6 && settings?.sources.count == 7,
+              "\(settings?.models.count ?? 0) models, \(settings?.sources.count ?? 0) sources")
         let usage = UsageModel.from(bridge.request("usage", ["english": true]))
-        check("usage decode", usage != nil, "\(usage?.agents.count ?? 0) agents")
+        check("usage decode", usage != nil && usage?.models.count == 6, "\(usage?.models.count ?? 0) models")
         let looks = LooksModel.from(bridge.request("looks", ["id": "claude", "theme": "pixel"]))
         check("looks decode", (looks?.looks.count ?? 0) > 0)
         for theme in ["pixel", "classic"] {

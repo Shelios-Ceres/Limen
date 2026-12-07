@@ -172,36 +172,50 @@ final class BubblePresenter {
 
 final class CardPresenter {
     private var panel: FloatingPanel?
+    private(set) var isScrollable = false
+    private var presentedKey: String?
 
     var isOpen: Bool { panel?.isVisible == true }
 
-    /// Sections stand in as few columns as fit the room, cut so the tallest is as short as it can be.
+    /// True when the screen point sits inside the open hover card's visible bounds.
+    func covers(_ screenPoint: NSPoint) -> Bool {
+        guard let panel, panel.isVisible else { return false }
+        return panel.frame.contains(screenPoint)
+    }
+
+    /// Sections stand in as few columns as fit the 78% work-area cap, cut so the tallest is as short as it can be.
     static func columns(_ model: CardsModel, pixel: Bool, area: NSRect, anchor: NSRect, rightEdge: Bool) -> [[Int]] {
         let count = model.cards.count
         let all = Array(0..<count)
         guard count > 1 else { return [all] }
         func estimate(_ card: CardModel) -> CGFloat {
-            var h: CGFloat = 40
-            if card.tasks != nil { h += 22 }
-            h += CGFloat(card.waiting.rows.count) * 18 + (card.waiting.more > 0 ? 16 : 0)
-            h += CGFloat(card.meters.count) * 22
-            if card.tokens != nil { h += 40 }
-            h += CGFloat(card.note.count) * 34
+            var h: CGFloat = 24
+            if card.taskRows.isEmpty {
+                if card.loading { h += 24 }
+            } else {
+                for row in card.taskRows {
+                    h += row.isMain ? 38 : (row.kind == "hostGroupHeader" ? 22 : 20)
+                }
+            }
+            if !card.warnings.isEmpty { h += 26 }
             return h
         }
         let heights = model.cards.map(estimate)
         let divider: CGFloat = pixel ? 2 * 9 + 2 : 2 * 10 + 1
         func tall(_ range: Range<Int>) -> CGFloat { range.map { heights[$0] }.reduce(0, +) + CGFloat(max(0, range.count - 1)) * divider }
-        let room = area.height - 12 - (pixel ? 28 : 26)
+        let maxHeight = CardMetrics.maxCardHeight(areaHeight: area.height)
+        let chrome: CGFloat = (model.pinnedQuota != nil ? 64 : 26) + (model.totalTokens != nil ? 42 : 0)
+        let room = max(60, maxHeight - CardMetrics.paddingTop(pixel) - CardMetrics.paddingBottom(pixel) - chrome)
         if tall(0..<count) <= room { return [all] }
         let beside = rightEdge ? anchor.minX - 10 - area.minX : area.maxX - anchor.maxX - 10
-        let column: CGFloat = (pixel ? 272 : 264) - 32
+        let column = CardMetrics.columnWidth(pixel)
+        let gutter = CardMetrics.paddingH(pixel) * 2 + (pixel ? 2 : 1)
         var best: [[Int]]?
         var shortest = CGFloat.greatestFiniteMagnitude
         var columnsCount = 2
         while columnsCount <= count {
-            if 32 + CGFloat(columnsCount) * column + CGFloat(columnsCount - 1) * 33 > beside - 6 { break }
-            // Greedy even cut: walk the sections, closing a column once it reaches the target height.
+            let totalWidth = CardMetrics.paddingH(pixel) * 2 + CGFloat(columnsCount) * column + CGFloat(columnsCount - 1) * gutter
+            if totalWidth > beside - CardMetrics.areaMargin { break }
             let target = tall(0..<count) / CGFloat(columnsCount)
             var cut: [[Int]] = [[]]
             var running: CGFloat = 0
@@ -222,14 +236,43 @@ final class CardPresenter {
         guard !model.cards.isEmpty else { hide(animated: false); return }
         let palette = Palette(skin: pixel ? .pixel : .classic, dark: dark)
         let columns = CardPresenter.columns(model, pixel: pixel, area: area, anchor: anchor, rightEdge: rightEdge)
-        let probe = NSHostingView(rootView: CardView(model: model, palette: palette, columns: columns, tailY: nil, rightEdge: rightEdge))
-        let size = probe.fittingSize
-        let place = CardPresenter.placement(size: size, anchor: anchor, area: area, rightEdge: rightEdge, pixel: pixel)
-        let view = NSHostingView(rootView: CardView(model: model, palette: palette, columns: columns, tailY: place.tailY, rightEdge: rightEdge))
-        let panel = self.panel ?? FloatingPanel(size: size)
+        let inset = CardMetrics.inset(pixel)
+        let padV = CardMetrics.paddingTop(pixel) + CardMetrics.paddingBottom(pixel)
+        let maxCardHeight = CardMetrics.maxCardHeight(areaHeight: area.height)
+
+        let probe = NSHostingView(rootView: CardView(model: model, palette: palette, columns: columns, tailY: nil, rightEdge: rightEdge, maxBodyHeight: nil))
+        let naturalSize = probe.fittingSize
+        let naturalCardHeight = naturalSize.height - 2 * inset
+        let scrollable = naturalCardHeight > maxCardHeight
+        let cappedBodyHeight: CGFloat? = scrollable ? max(40, maxCardHeight - padV) : nil
+        let finalSize: NSSize
+        if scrollable {
+            finalSize = NSSize(width: naturalSize.width, height: maxCardHeight + 2 * inset)
+        } else {
+            finalSize = naturalSize
+        }
+
+        let place = CardPresenter.placement(size: finalSize, anchor: anchor, area: area, rightEdge: rightEdge, pixel: pixel)
+        let nextView = CardView(model: model, palette: palette, columns: columns, tailY: place.tailY, rightEdge: rightEdge, maxBodyHeight: cappedBodyHeight)
+        let targetFrame = NSRect(origin: place.origin, size: finalSize)
+        let panel = self.panel ?? FloatingPanel(size: finalSize)
         self.panel = panel
-        panel.contentView = view
-        panel.setFrame(NSRect(origin: place.origin, size: size), display: true)
+        isScrollable = scrollable
+        // Only accept mouse events (for wheel scrolling, never taking focus) when the card actually overflows.
+        panel.ignoresMouseEvents = !scrollable
+        let reuseKey = "\(pixel ? "p" : "c")|\(model.cards.map(\.id).joined(separator: ","))|\(columns.count)|\(scrollable)"
+        // Reuse the existing NSHostingView only for in-place refreshes of the same visible card so ScrollView keeps its offset.
+        if panel.isVisible, presentedKey == reuseKey, let hosting = panel.contentView as? NSHostingView<CardView> {
+            hosting.rootView = nextView
+        } else {
+            let hosting = NSHostingView(rootView: nextView)
+            hosting.sizingOptions = []
+            panel.contentView = hosting
+            presentedKey = reuseKey
+        }
+        if !NSEqualRects(panel.frame, targetFrame) {
+            panel.setFrame(targetFrame, display: true)
+        }
         panel.alphaValue = 1
         panel.orderFrontRegardless()
     }
@@ -238,17 +281,21 @@ final class CardPresenter {
     static func placement(size: NSSize, anchor: NSRect, area: NSRect, rightEdge: Bool, pixel: Bool) -> (origin: CGPoint, tailY: CGFloat) {
         let inset = CardMetrics.inset(pixel)
         let gap: CGFloat = 10
+        let margin = CardMetrics.areaMargin
         var x = rightEdge ? anchor.minX - gap - size.width + inset : anchor.maxX + gap - inset
         var y = anchor.midY - size.height / 2
-        x = min(max(x, area.minX - inset), area.maxX - size.width + inset)
-        y = min(max(y, area.minY - inset), area.maxY - size.height + inset)
+        x = min(max(x, area.minX + margin - inset), area.maxX - margin - size.width + inset)
+        y = min(max(y, area.minY + margin - inset), area.maxY - margin - size.height + inset)
         let bodyHeight = size.height - 2 * inset
         let centreFromTop = (y + size.height - inset) - anchor.midY
         return (CGPoint(x: x, y: y), min(max(centreFromTop, 16), max(16, bodyHeight - 16)))
     }
 
     func hide(animated: Bool) {
+        isScrollable = false
+        presentedKey = nil
         guard let panel, panel.isVisible else { return }
+        panel.ignoresMouseEvents = true
         if animated {
             NSAnimationContext.runAnimationGroup({ context in
                 context.duration = 0.15

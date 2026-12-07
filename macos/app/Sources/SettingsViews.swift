@@ -1,4 +1,4 @@
-// The Settings window's pages: Agents, Drawer, Usage & cost and General.
+// The Settings window's pages: Models, Sources, Usage & cost, Drawer and General.
 import SwiftUI
 import AppKit
 
@@ -108,9 +108,10 @@ struct SettingsPageBody: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             switch store.page {
-            case .agents: AgentsPage(store: store)
-            case .drawer: DrawerPage(store: store)
+            case .models: ModelsPage(store: store)
+            case .sources: SourcesPage(store: store)
             case .usage: UsagePage(store: store)
+            case .drawer: DrawerPage(store: store)
             case .general: GeneralPage(store: store)
             }
         }

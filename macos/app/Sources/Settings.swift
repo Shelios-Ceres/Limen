@@ -1,5 +1,5 @@
-// The Settings window: Agents, Drawer, Usage & cost and General, in the skin
-// of the drawer's character style. It is one ordinary titled window that
+// The Settings window: Models, Sources, Usage & cost, Drawer and General, in the
+// skin of the drawer's character style. It is one ordinary titled window that
 // hides when closed and comes back on its last page.
 import AppKit
 import SwiftUI
@@ -23,7 +23,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
             window.center()
             self.window = window
         }
-        if agent != nil { store.page = .agents }
+        if agent != nil { store.page = .models }
         store.focus = agent
         store.start()
         // An accessory app has no Dock icon to bring its window forward.

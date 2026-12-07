@@ -18,6 +18,7 @@
     <Compile Include="..\..\src\AgentIsland.WinUI\Diagnostics.cs" Link="Presentation\Diagnostics.cs" />
     <Compile Include="..\..\src\AgentIsland.WinUI\Platform\MemoryDiagnostics.cs" Link="Presentation\MemoryDiagnostics.cs" />
     <Compile Include="..\..\src\AgentIsland.WinUI\Shell\PixelIconSizing.cs" Link="Presentation\PixelIconSizing.cs" />
+    <Compile Include="..\..\..\macos\bridge\Shared\*.cs" LinkBase="MacBridge" />
   </ItemGroup>
 
   <!-- The look and theme tests run the shipped engines in V8, as the drawer does. -->

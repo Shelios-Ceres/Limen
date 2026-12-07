@@ -21,7 +21,7 @@ struct Palette {
         "Disabled": (0xA6A2AC, 0x5E5D68), "DisabledFill": (0xEEE9DF, 0x22232A), "Accent": (0x6B4EE6, 0xA58CFF),
         "AccentHover": (0x5B3FD8, 0xB6A1FF), "AccentPressed": (0x4B32BE, 0x9177F2), "AccentDeep": (0x3B2794, 0x6E55D6),
         "OnAccent": (0xFFFFFF, 0x1B1238), "AccentTint": (0xE9E3FF, 0x2E2852), "Caution": (0x8A5300, 0xF2B544),
-        "Critical": (0xC42B1C, 0xFF99A4), "Smoke": (0x2B2B33, 0x000000), "KnobOn": (0xFFFDF7, 0x1B1238),
+        "Critical": (0xC42B1C, 0xFF99A4), "Success": (0x2E7D32, 0x7BD88F), "Smoke": (0x2B2B33, 0x000000), "KnobOn": (0xFFFDF7, 0x1B1238),
     ]
 
     private static let classic: [String: (UInt32, UInt32)] = [
@@ -30,7 +30,7 @@ struct Palette {
         "Hover": (0xF1F2F5, 0x313238), "Pressed": (0xE8EAEE, 0x2C2D33), "LineSoft": (0xE4E6EB, 0x393A41),
         "LineControl": (0x868B95, 0x8E929C), "Text": (0x17191F, 0xF3F4F6), "Text2": (0x50545E, 0xC4C7CE),
         "Text3": (0x62666F, 0xA9ADB5), "Disabled": (0xA7ABB3, 0x62656D), "DisabledFill": (0xF3F4F6, 0x2E2F35),
-        "Critical": (0xC42B1C, 0xFF99A4), "Caution": (0x935600, 0xF2B544), "TipFill": (0x17191F, 0xF3F4F6),
+        "Critical": (0xC42B1C, 0xFF99A4), "Caution": (0x935600, 0xF2B544), "Success": (0x0F7B0F, 0x6CCB5F), "TipFill": (0x17191F, 0xF3F4F6),
         "TipText": (0xFFFFFF, 0x17191F), "Smoke": (0x17191F, 0x000000), "Accent": (0x2F6BEB, 0x82AAFF),
         "AccentHover": (0x295FD4, 0x98B9FF), "AccentPressed": (0x2453BB, 0x6E97EE), "OnAccent": (0xFFFFFF, 0x0D1A3A),
         "AccentTint": (0xE6EEFE, 0x263354), "AccentText": (0x2559CC, 0x98B9FF),

@@ -1,4 +1,4 @@
-// Offscreen renders of the Settings pages from synthetic data (RenderMode's
+// Offscreen renders of the five Settings pages from synthetic data (RenderMode's
 // second half). The strings come from the real Core, so the Chinese pages
 // read as the app does; everything else is invented.
 import SwiftUI
@@ -6,37 +6,46 @@ import AppKit
 
 enum RenderSettings {
     private static let settingsTemplate = """
-    {"drawer":{"theme":"@theme@","speech":true,"side":"right","offset":0.5,"locked":false,"fps":60,"saveBattery":true,"display":"auto"},
-     "quota":{"interval":300,"presets":[300,900,1800],"showsRemaining":false,"tokenMode":"all","tokenModeLabel":"All tokens (including cache)"},
+    {"drawer":{"theme":"@theme@","speech":true,"side":"right","offset":0.5,"locked":false,"fps":60,"saveBattery":true,"overFullscreen":false,"display":"auto"},
+     "quota":{"interval":300,"presets":[300,900,1800],"showsRemaining":true,"tokenMode":"all","tokenModeLabel":"All tokens (including cache)"},
      "language":"auto","chinese":false,
-     "agents":[
-      {"id":"claude","name":"Claude","shown":true,"detected":true,"plan":"MAX","status":"synced 2m ago","signIn":"none","signInHint":"Opens a terminal running claude /login","accent":14120791,"swatch":@claude@,"defaultLook":true,
-       "meters":[{"label":"5h","value":"38%","shown":0.38,"used":0.38,"resets":"Resets in 2h 10m"},{"label":"Week","value":"12%","shown":0.12,"used":0.12}],
+     "models":[
+      {"id":"claude","name":"Claude","shown":true,"nativeDetected":true,"status":"Claude 5h 62% · Wk 88%","activity":"Idle · Claude · claude-opus-5-5","linkedQuota":"Claude 5h 62% · Wk 88%","accent":14120791,"swatch":@claude@,"defaultLook":true,"hasMultipleLooks":false,
        "tokens":{"label":"Tokens","today":"today 1.2M","todayNumber":"1.2M","month":"48M this month","monthNumber":"48M"},
        "look":{"pixel":"clawd","classic":"succulent"}},
-      {"id":"codex","name":"Codex","shown":true,"detected":true,"plan":"PRO","status":"synced 4m ago","warning":"Quota updated 12 min ago","signIn":"available","signInHint":"Opens a terminal running codex login","accent":10396075,"swatch":@codex@,"defaultLook":true,
-       "meters":[{"label":"5h","value":"93%","shown":0.93,"used":0.93},{"label":"Week","value":"61%","shown":0.61,"used":0.61}],
+      {"id":"codex","name":"GPT","shown":true,"nativeDetected":true,"status":"Codex 5h 7% · Wk 39%","activity":"Idle · Codex · gpt-5.4","linkedQuota":"Codex 5h 7% · Wk 39%","accent":10396075,"swatch":@codex@,"defaultLook":true,"hasMultipleLooks":true,
        "tokens":{"label":"Tokens","today":"today 310K","todayNumber":"310K","month":"9.8M this month","monthNumber":"9.8M"},
        "look":{"pixel":"notebook","classic":"desk-computer"}},
-      {"id":"kimi","name":"Kimi","shown":false,"detected":true,"status":"Waiting for the first sync","signIn":"none","signInHint":"","accent":3043319,"swatch":@kimi@,"defaultLook":true,
-       "meters":[],"look":{"pixel":"moonlet","classic":"moon-lamp"}}],
+      {"id":"kimi","name":"Kimi","shown":false,"nativeDetected":true,"status":"Local sessions only — no quota to sync","activity":"Idle","accent":3043319,"swatch":@kimi@,"defaultLook":true,"hasMultipleLooks":true,
+       "look":{"pixel":"moonlet","classic":"moon-lamp"}}],
+     "sources":[
+      {"id":"claude","name":"Claude","detected":true,"plan":"MAX","status":"synced 2m ago","canSignIn":true,"signedIn":true,"signIn":"none","signInHint":"Opens a terminal running claude /login","canRefresh":true,"refreshEnabled":true,"hasHook":true,"hookInstalled":false,"hookConflict":false,"accent":14120791,"swatch":@claude@,"defaultLook":true,
+       "meters":[{"label":"5h","title":"5-hour window","value":"62% left","shown":0.62,"used":0.38,"resets":"Resets in 2h 10m"},{"label":"Week","title":"Weekly window","value":"88% left","shown":0.88,"used":0.12}]},
+      {"id":"codex","name":"Codex","detected":true,"plan":"PRO","status":"synced 4m ago","warning":"Quota updated 12 min ago","canSignIn":true,"signedIn":false,"signIn":"available","signInHint":"Opens a terminal running codex login","canRefresh":true,"refreshEnabled":true,"hasHook":false,"hookInstalled":false,"hookConflict":false,"accent":10396075,"swatch":@codex@,"defaultLook":true,
+       "meters":[{"label":"5h","title":"5-hour window","value":"7% left","shown":0.07,"used":0.93},{"label":"Week","title":"Weekly window","value":"39% left","shown":0.39,"used":0.61}]},
+      {"id":"kimi","name":"Kimi","detected":true,"status":"Waiting for the first sync","canSignIn":false,"signedIn":true,"signIn":"none","signInHint":"","canRefresh":true,"refreshEnabled":true,"hasHook":false,"hookInstalled":false,"hookConflict":false,"accent":3043319,"swatch":@kimi@,"defaultLook":true,
+       "meters":[]}],
      "hooks":{"claude":false,"grok":false,"grokConflict":false}}
     """
 
     private static let usageTemplate = """
-    {"billable":false,"scannedAgo":"3 min ago","zone":"Eastern Daylight Time (UTC−04:00)","agents":[
-     {"id":"claude","name":"Claude","shown":true,"accent":14120791,"swatch":@claude@,"defaultLook":true,"look":"@claudeLook@","parts":[{"id":"claude","name":"Claude","dollars":true,"scanned":true,
-       "today":{"dollars":4.21,"tokens":1200000,"models":[{"name":"claude-opus-5-5","tokens":900000,"dollars":3.9,"unpriced":false},{"name":"claude-haiku-5-5","tokens":300000,"dollars":0.31,"unpriced":false}]},
-       "week":{"dollars":22.5,"tokens":9100000,"models":[{"name":"claude-opus-5-5","tokens":7000000,"dollars":20.1,"unpriced":false}]},
-       "month":{"dollars":88.2,"tokens":48000000,"models":[{"name":"claude-opus-5-5","tokens":40000000,"dollars":80.1,"unpriced":false}]},
-       "hourly":[0,0,0,0,0,0,0,0,12,40,90,60,10,0,20,80,120,60,30,0,0,0,0,0],
-       "hourlyDollars":[0,0,0,0,0,0,0,0,0.1,0.5,1.2,1.8,1.9,1.9,2.2,3,4,4.1,4.21,4.21,4.21,4.21,4.21,4.21],
-       "days":[{"date":"10-24","tokens":1,"dollars":2},{"date":"10-25","tokens":1,"dollars":4},{"date":"10-26","tokens":1,"dollars":1},{"date":"10-27","tokens":1,"dollars":6},{"date":"10-28","tokens":1,"dollars":3},{"date":"10-29","tokens":1,"dollars":2.5},{"date":"10-30","tokens":1,"dollars":4.2}],
-       "monthDays":[{"date":"10-01","tokens":1,"dollars":3},{"date":"10-02","tokens":1,"dollars":5},{"date":"10-03","tokens":1,"dollars":2}]}]},
-     {"id":"kimi","name":"Kimi","shown":true,"accent":3043319,"swatch":@kimi@,"defaultLook":true,"look":"@kimiLook@","parts":[{"id":"kimi","name":"Kimi","dollars":true,"scanned":true,
-       "today":{"dollars":0.4,"tokens":300000,"models":[{"name":"K3.1 Pro","tokens":200000,"dollars":0.3,"unpriced":false},{"name":"Memory (background)","tokens":100000,"dollars":0.1,"unpriced":true}]},
-       "week":{"dollars":1,"tokens":900000,"models":[]},"month":{"dollars":3,"tokens":3100000,"models":[]},
-       "hourly":[],"hourlyDollars":[0,0,0,0,0,0,0,0,0,0,0,0,0.1,0.2,0.4,0.4,0.4,0.4,0.4,0.4,0.4,0.4,0.4,0.4],"days":[],"monthDays":[]}]}]}
+    {"billable":false,"scannedAgo":"3 min ago","zone":"Eastern Daylight Time (UTC−04:00)","pricesAsOf":"2026-11-27","models":[
+     {"id":"claude","name":"Claude","shown":true,"accent":14120791,"swatch":@claude@,"defaultLook":true,"look":"@claudeLook@","dollars":true,"scanned":true,"cachedOnly":false,"stale":false,"hasLiveSpend":true,"hasHistory":true,
+      "today":{"dollars":4.21,"tokens":1200000,"hasLiveSpend":true,"cachedOnly":false,"stale":false,"allUnpriced":false,"models":[{"name":"claude-opus-5-5","tokens":900000,"dollars":3.9,"unpriced":false},{"name":"claude-haiku-5-5","tokens":300000,"dollars":0.31,"unpriced":false}]},
+      "week":{"dollars":22.5,"tokens":9100000,"hasLiveSpend":true,"cachedOnly":false,"stale":false,"allUnpriced":false,"models":[{"name":"claude-opus-5-5","tokens":7000000,"dollars":20.1,"unpriced":false}]},
+      "month":{"dollars":88.2,"tokens":48000000,"hasLiveSpend":true,"cachedOnly":false,"stale":false,"allUnpriced":false,"models":[{"name":"claude-opus-5-5","tokens":40000000,"dollars":80.1,"unpriced":false}]},
+      "hourly":[0,0,0,0,0,0,0,0,12,40,90,60,10,0,20,80,120,60,30,0,0,0,0,0],
+      "hourlyDollars":[0,0,0,0,0,0,0,0,0.1,0.5,1.2,1.8,1.9,1.9,2.2,3,4,4.1,4.21,4.21,4.21,4.21,4.21,4.21],
+      "days":[{"date":"10-24","tokens":1,"dollars":2},{"date":"10-25","tokens":1,"dollars":4},{"date":"10-26","tokens":1,"dollars":1},{"date":"10-27","tokens":1,"dollars":6},{"date":"10-28","tokens":1,"dollars":3},{"date":"10-29","tokens":1,"dollars":2.5},{"date":"10-30","tokens":1,"dollars":4.2}],
+      "monthDays":[{"date":"10-01","tokens":1,"dollars":3},{"date":"10-02","tokens":1,"dollars":5},{"date":"10-03","tokens":1,"dollars":2}]},
+     {"id":"kimi","name":"Kimi","shown":true,"accent":3043319,"swatch":@kimi@,"defaultLook":true,"look":"@kimiLook@","dollars":true,"scanned":true,"cachedOnly":false,"stale":false,"hasLiveSpend":true,"hasHistory":true,
+      "today":{"dollars":0.4,"tokens":300000,"hasLiveSpend":true,"cachedOnly":false,"stale":false,"allUnpriced":false,"models":[{"name":"K3.1 Pro","tokens":200000,"dollars":0.3,"unpriced":false},{"name":"Memory (background)","tokens":100000,"dollars":0.1,"unpriced":true}]},
+      "week":{"dollars":1,"tokens":900000,"hasLiveSpend":true,"cachedOnly":false,"stale":false,"allUnpriced":false,"models":[]},
+      "month":{"dollars":3,"tokens":3100000,"hasLiveSpend":true,"cachedOnly":false,"stale":false,"allUnpriced":false,"models":[]},
+      "hourly":[],"hourlyDollars":[0,0,0,0,0,0,0,0,0,0,0,0,0.1,0.2,0.4,0.4,0.4,0.4,0.4,0.4,0.4,0.4,0.4,0.4],"days":[],"monthDays":[]}],
+     "quotas":[
+      {"id":"claude","name":"Claude","plan":"MAX","status":"synced 2m ago","swatch":@claude@,"defaultLook":true,
+       "meters":[{"label":"5h","title":"5-hour window","value":"62% left","shown":0.62,"used":0.38,"resets":"Resets in 2h 10m"},{"label":"Week","title":"Weekly window","value":"88% left","shown":0.88,"used":0.12}]}]}
     """
 
     private static func fill(_ template: String, _ skin: Skin) -> String {
@@ -60,9 +69,12 @@ enum RenderSettings {
             ("\"synced 4m ago\"", "\"" + t("synced {0}", chinese ? "4分钟前" : "4m ago") + "\""),
             ("\"Quota updated 12 min ago\"", "\"" + t("Quota updated {0}", chinese ? "12分钟前" : "12 min ago") + "\""),
             ("\"Waiting for the first sync\"", "\"" + t("Waiting for the first sync") + "\""),
+            ("\"Local sessions only — no quota to sync\"", "\"" + t("Local sessions only — no quota to sync") + "\""),
             ("\"Resets in 2h 10m\"", "\"" + t("Resets {0}", chinese ? "2 小时 10 分钟后" : "in 2h 10m") + "\""),
-            ("\"label\":\"5h\"", "\"label\":\"" + t("5h") + "\",\"title\":\"" + t("5-hour window") + "\""),
-            ("\"label\":\"Week\"", "\"label\":\"" + t("Week") + "\",\"title\":\"" + t("Weekly window") + "\""),
+            ("\"title\":\"5-hour window\"", "\"title\":\"" + t("5-hour window") + "\""),
+            ("\"title\":\"Weekly window\"", "\"title\":\"" + t("Weekly window") + "\""),
+            ("\"label\":\"5h\"", "\"label\":\"" + t("5h") + "\""),
+            ("\"label\":\"Week\"", "\"label\":\"" + t("Week") + "\""),
             ("\"Tokens\"", "\"" + t("Tokens") + "\""),
             ("\"today 1.2M\"", "\"" + t("today") + " 1.2M\""),
             ("\"today 310K\"", "\"" + t("today") + " 310K\""),
@@ -106,7 +118,7 @@ enum RenderSettings {
                             }
                         }
                     }
-                    let name = "\(skin == .pixel ? "pixel" : "classic")-\(dark ? "dark" : "light")-\(language)"
+                    let name = "\(skin == .pixel ? "pixel" : "classic")-\(dark ? "dark" : "light")-\(tag)"
                     for page in SettingsPage.allCases {
                         store.page = page
                         let content = SettingsPageBody(store: store)
@@ -118,7 +130,7 @@ enum RenderSettings {
                         save(renderer.nsImage, "settings-\(page.rawValue)-\(name).png")
                     }
                     // The whole window, with its sidebar.
-                    store.page = .agents
+                    store.page = .models
                     let window = SettingsRoot(store: store).frame(width: 880, alignment: .topLeading).fixedSize(horizontal: false, vertical: true)
                     let windowRenderer = ImageRenderer(content: window)
                     windowRenderer.scale = 2

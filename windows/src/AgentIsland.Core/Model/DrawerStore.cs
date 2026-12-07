@@ -114,7 +114,7 @@ public sealed class DrawerStore : INotifyPropertyChanged
 
     public void SetShown(DisplayProvider provider, bool shown)
     {
-        var raw = (OperatingSystem.IsMacOS() ? provider.Character() : provider).RawValue();
+        var raw = provider.RawValue();
         lock (_visibilityGate)
         {
             if (shown)
@@ -170,12 +170,12 @@ public sealed class DrawerStore : INotifyPropertyChanged
         Raise(ModelVisibilityProperty);
     }
 
-    /// Windows 端一次性幂等平滑迁移：将历史上混写在 _shown / _hidden 的模型抽屉显隐偏好迁入
+    /// 一次性幂等平滑迁移：将历史上混写在 _shown / _hidden 的模型抽屉显隐偏好迁入
     /// 独立的 _modelPinned / _modelHidden，并清空旧 _shown / _hidden，避免已装宿主被隐藏宠物连带断供
-    /// 或未装宿主因历史 _shown 触发探针。macOS 仍使用原生 _shown / _hidden，跳过迁移。
+    /// 或未装宿主因历史 _shown 触发探针。全平台统一执行。
     private void MigrateLegacyModelVisibilityIfNeeded()
     {
-        if (OperatingSystem.IsMacOS() || Preferences.Get<bool>(ModelVisibilityMigratedKey)) return;
+        if (Preferences.Get<bool>(ModelVisibilityMigratedKey)) return;
         if (_hidden.Count > 0 || _shown.Count > 0)
         {
             foreach (var raw in _hidden)

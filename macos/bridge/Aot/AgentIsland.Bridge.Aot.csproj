@@ -9,6 +9,7 @@
     <AssemblyName>AgentIslandBridge</AssemblyName>
     <RootNamespace>AgentIsland.Bridge.Aot</RootNamespace>
     <PublishAot>true</PublishAot>
+    <IsAotCompatible>true</IsAotCompatible>
     <NativeLib>Shared</NativeLib>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>

@@ -53,6 +53,8 @@ jobs:
           LIMEN_ICON: out/AppIcon.icns
         run: |
           ls -l out/aot-arm64 | head -20
+          LIMEN_VERSION="$(tr -d '[:space:]' < VERSION)"
+          export LIMEN_VERSION
           bash macos/app/build-app.sh out/aot-arm64 out/aot-x64 out/app
 
       - name: Smoke test (the app starts, polls Core and stays up)

@@ -4,7 +4,7 @@
 import SwiftUI
 import AppKit
 
-struct DrawerPrefs: Decodable {
+struct DrawerPrefs: Decodable, Sendable {
     let theme: String
     let speech: Bool
     let side: String
@@ -16,7 +16,7 @@ struct DrawerPrefs: Decodable {
     let display: String
 }
 
-struct QuotaPrefs: Decodable {
+struct QuotaPrefs: Decodable, Sendable {
     let interval: Int
     let presets: [Int]
     let showsRemaining: Bool
@@ -24,46 +24,69 @@ struct QuotaPrefs: Decodable {
     let tokenModeLabel: String
 }
 
-struct AgentLook: Decodable {
+struct AgentLook: Decodable, Sendable {
     let pixel: String
     let classic: String
 }
 
-struct AgentModel: Decodable, Identifiable {
+/// One model-family card on Settings > Models (6 model families).
+struct ModelCardData: Decodable, Identifiable, Sendable {
     let id: String
     let name: String
     let shown: Bool
+    let nativeDetected: Bool
+    let status: String
+    let activity: String
+    let linkedQuota: String?
+    let accent: UInt32
+    let swatch: UInt32
+    let defaultLook: Bool
+    let hasMultipleLooks: Bool
+    let tokens: TokensModel?
+    let look: AgentLook
+}
+
+/// One host application card on Settings > Sources (7 hosts).
+struct SourceCardData: Decodable, Identifiable, Sendable {
+    let id: String
+    let name: String
     let detected: Bool
     let plan: String?
     let status: String
     let warning: String?
     let note: String?
+    let canSignIn: Bool
+    let signedIn: Bool
     let signIn: String
     let signInHint: String
+    let canRefresh: Bool
+    let refreshEnabled: Bool
+    let hasHook: Bool
+    let hookInstalled: Bool
+    let hookConflict: Bool
     let accent: UInt32
     let swatch: UInt32
     let defaultLook: Bool
     let meters: [MeterModel]
-    let tokens: TokensModel?
-    let look: AgentLook
 }
 
-struct HooksState: Decodable {
+struct HooksState: Decodable, Sendable {
     let claude: Bool
     let grok: Bool
     let grokConflict: Bool
 }
 
-struct SettingsModel: Decodable {
+struct SettingsModel: Decodable, Sendable {
     let drawer: DrawerPrefs
     let quota: QuotaPrefs
     let language: String
     let chinese: Bool
-    let agents: [AgentModel]
+    let models: [ModelCardData]
+    let sources: [SourceCardData]
     let hooks: HooksState
 }
 
-struct ModelRow: Decodable {
+struct ModelRow: Decodable, Sendable {
     let name: String
     let tokens: Int64
     let dollars: Double
@@ -71,23 +94,36 @@ struct ModelRow: Decodable {
     let free: Bool?
 }
 
-struct PeriodUsage: Decodable {
+struct PeriodUsage: Decodable, Sendable {
     let dollars: Double
     let tokens: Int64
+    let hasLiveSpend: Bool
+    let cachedOnly: Bool
+    let stale: Bool
+    let allUnpriced: Bool
     let models: [ModelRow]
 }
 
-struct DayPoint: Decodable {
+struct DayPoint: Decodable, Sendable {
     let date: String
     let tokens: Int64
     let dollars: Double
 }
 
-struct UsagePart: Decodable, Identifiable {
+struct UsageModelData: Decodable, Identifiable, Sendable {
     let id: String
     let name: String
+    let shown: Bool
+    let accent: UInt32
+    let swatch: UInt32
+    let defaultLook: Bool
+    let look: String
     let dollars: Bool
     let scanned: Bool
+    let cachedOnly: Bool
+    let stale: Bool
+    let hasLiveSpend: Bool
+    let hasHistory: Bool
     let today: PeriodUsage
     let week: PeriodUsage
     let month: PeriodUsage
@@ -97,31 +133,34 @@ struct UsagePart: Decodable, Identifiable {
     let monthDays: [DayPoint]
 }
 
-struct UsageAgent: Decodable, Identifiable {
+struct UsageQuotaCard: Decodable, Identifiable, Sendable {
     let id: String
     let name: String
-    let shown: Bool
-    let accent: UInt32
+    let plan: String?
+    let status: String
+    let warning: String?
+    let note: String?
     let swatch: UInt32
     let defaultLook: Bool
-    let look: String
-    let parts: [UsagePart]
+    let meters: [MeterModel]
 }
 
-struct UsageModel: Decodable {
+struct UsageModel: Decodable, Sendable {
     let billable: Bool
     let scannedAgo: String?
     let zone: String
-    let agents: [UsageAgent]
+    let pricesAsOf: String
+    let models: [UsageModelData]
+    let quotas: [UsageQuotaCard]
 }
 
-struct LookChoice: Decodable, Identifiable {
+struct LookChoice: Decodable, Identifiable, Sendable {
     let id: String
     let name: String
     let swatch: UInt32
 }
 
-struct LooksModel: Decodable {
+struct LooksModel: Decodable, Sendable {
     let looks: [LookChoice]
 }
 
@@ -130,7 +169,7 @@ final class SettingsStore: ObservableObject {
     @Published var usage: UsageModel?
     @Published var strings: [String: String] = [:]
     @Published var looks: [String: [LookChoice]] = [:]
-    @Published var page: SettingsPage = .agents
+    @Published var page: SettingsPage = .models
     @Published var focus: String?
     @Published var launchAtLogin = LaunchAtLogin.isEnabled
     @Published var hookError: String?
@@ -141,6 +180,11 @@ final class SettingsStore: ObservableObject {
     private var loadedFor = ""
 
     var palette: Palette { Palette(skin: skin, dark: dark) }
+
+    /// Offline default aligns with Core's QuotaDisplayModeStore (Remaining = true).
+    var quota: QuotaPrefs {
+        settings?.quota ?? QuotaPrefs(interval: 300, presets: [300, 900, 1800], showsRemaining: true, tokenMode: "all", tokenModeLabel: "")
+    }
 
     func start() {
         stop()
@@ -214,29 +258,32 @@ final class SettingsStore: ObservableObject {
 }
 
 enum SettingsPage: String, CaseIterable, Identifiable {
-    case agents, drawer, usage, general
+    case models, sources, usage, drawer, general
     var id: String { rawValue }
     var key: String {
         switch self {
-        case .agents: return "Agents"
-        case .drawer: return "Drawer"
+        case .models: return "Models"
+        case .sources: return "Sources"
         case .usage: return "Usage & cost"
+        case .drawer: return "Drawer"
         case .general: return "General"
         }
     }
     var pixelIcon: String {
         switch self {
-        case .agents: return "agents"
-        case .drawer: return "drawer"
+        case .models: return "agents"
+        case .sources: return "link"
         case .usage: return "usage"
+        case .drawer: return "drawer"
         case .general: return "general"
         }
     }
     var symbol: String {
         switch self {
-        case .agents: return "person.2"
-        case .drawer: return "sidebar.right"
+        case .models: return "person.2"
+        case .sources: return "square.stack.3d.up"
         case .usage: return "chart.bar"
+        case .drawer: return "sidebar.right"
         case .general: return "gearshape"
         }
     }
@@ -245,8 +292,10 @@ enum SettingsPage: String, CaseIterable, Identifiable {
 /// The keys Core is asked to translate for the window.
 enum UIStrings {
     static let keys: [String] = [
-        "Agents", "Drawer", "Usage & cost", "General",
-        "Quota, tokens and live activity for every coding agent on this computer, in the drawer's order. Drag a card by its grip or use its arrows to move it; switch one off to hide it everywhere.",
+        "Models", "Sources", "Drawer", "Usage & cost", "General",
+        "Model-family characters in the drawer, in your chosen order. Drag a card by its grip or use its arrows to reorder; toggle one to pin or hide it in the drawer without touching host probes.",
+        "Host agent applications installed on this computer: detection status, official plans, quota pools, sign-in and notification hooks, independent of which models appear in the drawer.",
+        "Linked quota pools", "Manage in Sources", "Available via other hosts",
         "The column of characters on the edge of your screen. Hover one for its status, click it for its settings, drag it to move the drawer, right-click it for options.",
         "Characters", "Character style", "Pixel bots drawn for each agent, or the classic shapes you can recolour", "Pixel", "Classic",
         "Character lines", "A character speaks up in a bubble when a session is done, asks you something, needs your approval or hits an error",
@@ -258,24 +307,29 @@ enum UIStrings {
         "Save battery", "On battery, characters run at 60 fps at most", "Animation",
         "In full screen", "Keep the characters on screen while a full-screen app is in front",
         "Estimated at API list prices from this computer's session logs — not a bill.",
-        "Quota", "Refresh interval", "Providers rate-limit their usage endpoints, so nothing shorter than five minutes is offered", "Every {0} minutes",
+        "Prices as of {0}.",
+        "Quota", "Each app's own quota report, refreshed on the interval below",
+        "No quota to show yet. Claude, Codex, Kimi and Antigravity show theirs here once detected and synced.",
+        "Refresh interval", "Providers rate-limit their usage endpoints, so nothing shorter than five minutes is offered", "Every {0} minutes",
         "Quota shows", "How the bars and percentages read on the drawer's cards and in Settings", "Used", "Remaining",
         "Tokens", "Token counting", "Excludes cache reads; new input written to cache still counts. History is kept.",
         "Input + output (excluding cache reads)", "All tokens (including cache)",
         "Startup", "Launch at login", "Language", "App language", "English", "About", "Thanks", "Crash log", "Open folder", "Quit Limen", "Quit",
-        "Today", "This month", "On", "Off", "Sign in again", "Waiting for login…", "Opens a terminal running codex login", "Opens a terminal running claude /login", "Refresh", "Sign in", "Waiting for sign-in", "Scan now", "Not scanned yet",
-        "Estimated cost", "Busiest agent", "At API list prices", "No activity yet", "{0} tokens", "no price", "free",
-        "Tokens per hour (unpriced)", "Tokens per day (unpriced)", "Models", "Models, last 5 hours", "No sessions in this period",
+        "Today", "Last 7 days", "This month", "On", "Off", "Sign in again", "Waiting for login…", "Opens a terminal running codex login", "Opens a terminal running claude /login", "Refresh", "Sign in", "Scan now", "Not scanned yet", "Awaiting sync",
+        "Estimated cost", "Busiest model", "At API list prices", "No activity yet", "{0} tokens", "no price", "free", "Unpriced",
+        "{0} has no conversations to count yet.", "See its quota on the Sources page",
+        "Tokens per hour (unpriced)", "Tokens per day (unpriced)", "Models, last 5 hours", "No sessions in this period",
         "Look",
         "The original app, by {0} · MIT License", "The pixel font, by {0} · SIL Open Font License 1.1",
-        "Permission hook", "Not detected", "{0}. What {1} wears in the drawer, on its card and in menus", "Models, last 5 hours", "{0} · Local time zone: {1}", "Today starts at this computer's midnight. Previous days stay in history.",
+        "{0}. What {1} wears in the drawer, on its card and in menus", "{0} · Local time zone: {1}", "Today starts at this computer's midnight. Previous days stay in history.",
         "Last scanned {0}", "Memory (background)", "synced {0}", "Quota updated {0}", "Waiting for the first sync", "Resets {0}",
-        "5h", "Week", "today", "{0} this month", "Look",
-        "Shown", "Hidden", "Move up", "Move down", "Right now",
+        "5h", "Week", "today", "{0} this month",
+        "Shown", "Hidden", "Shown models", "Move up", "Move down", "Right now",
         "5-hour window", "Weekly window", "Daily window", "Monthly window", "Permission prompts",
         "Shows when Claude Code waits for you to approve a tool. Adds a small hook to Claude Code's settings.json that records only the session and the prompt type; sessions started afterwards pick it up.",
         "Shows when Grok waits for you to approve a tool. Adds one hook file, agentisland-notify.json, to ~/.grok/hooks that records only the session and the prompt type; sessions started afterwards pick it up.",
         "A file named agentisland-notify.json is already in ~/.grok/hooks and isn't Limen's, so this stays off.",
+        "Local sessions only — no quota to sync",
     ]
 }
 

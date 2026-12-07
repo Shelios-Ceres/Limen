@@ -253,6 +253,7 @@ public static class Program
                 ("PetSleepPlanBTests", PetSleepPlanBTests.RunAll, null),
                 ("PhaseA1RegressionTests", PhaseA1RegressionTests.RunAll, null),
                 ("PhaseA2ArchitectureTests", PhaseA2ArchitectureTests.RunAll, null),
+                ("PhaseB1BridgeContractTests", PhaseB1BridgeContractTests.RunAll, null),
             };
             foreach (var (name, run, windowsOnly) in suites)
             {

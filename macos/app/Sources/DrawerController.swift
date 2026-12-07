@@ -682,7 +682,7 @@ final class DrawerController {
     private func pollHover(_ pointer: NSPoint) {
         if panel.frame.contains(pointer), slot(at: pointerInView()) != nil {
             pointerMoved(pointerInView())
-        } else if cards.isOpen, hoverBot != nil, cardClose == nil || !(cardClose!.isValid) {
+        } else if cards.isOpen, hoverBot != nil, !(cards.isScrollable && cards.covers(pointer)), cardClose == nil || !(cardClose!.isValid) {
             cardIntent?.invalidate()
             cardClose = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in self?.closeCardUnlessHovered() }
         }
@@ -712,6 +712,10 @@ final class DrawerController {
 
     private func closeCardUnlessHovered() {
         cardClose?.invalidate()
+        if cards.isScrollable && cards.covers(NSEvent.mouseLocation) {
+            cardClose = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in self?.closeCardUnlessHovered() }
+            return
+        }
         if let slot = slot(at: pointerInView()), hoverBot != nil {
             if slot.id != hoverBot { openCard(slot.id) }
             return

@@ -1,9 +1,9 @@
 // What Core's `frame` and `card` calls answer, as Swift values. All text is
-// already chosen and localised by Core (the Pixel set reads English).
+// already chosen and localised by Core.
 import Foundation
 import CoreGraphics
 
-struct SpeechModel: Decodable {
+struct SpeechModel: Decodable, Sendable {
     let line: String
     /// done, waiting, error or plain: the pop each kind of line gets.
     let kind: String
@@ -15,7 +15,7 @@ struct SpeechModel: Decodable {
     let hop: Bool?
 }
 
-struct BotModel: Decodable, Identifiable {
+struct BotModel: Decodable, Identifiable, Sendable {
     let id: String
     let name: String
     /// DrawerLooks.Kind, the engine's name for the character.
@@ -38,7 +38,7 @@ struct BotModel: Decodable, Identifiable {
     let takeBack: Bool?
 }
 
-struct FrameModel: Decodable {
+struct FrameModel: Decodable, Sendable {
     let theme: String
     let side: String
     let offset: Double
@@ -50,6 +50,7 @@ struct FrameModel: Decodable {
     let speechBubbles: Bool
     let chinese: Bool
     let display: String
+    let trayTooltip: String?
     let order: [String]
     let bots: [BotModel]
 
@@ -59,7 +60,7 @@ struct FrameModel: Decodable {
     }
 }
 
-struct MeterModel: Decodable {
+struct MeterModel: Decodable, Sendable {
     var title: String? = nil
     let label: String
     let value: String
@@ -68,13 +69,7 @@ struct MeterModel: Decodable {
     let resets: String?
 }
 
-struct TasksModel: Decodable {
-    let label: String
-    let text: String
-    let number: String
-}
-
-struct TokensModel: Decodable {
+struct TokensModel: Decodable, Sendable {
     let label: String
     let today: String
     let todayNumber: String
@@ -82,24 +77,84 @@ struct TokensModel: Decodable {
     let monthNumber: String
 }
 
-struct PhraseModel: Decodable {
-    let text: String
-    let lead: String?
-    let numbers: [String]
-}
-
-struct WaitingRowModel: Decodable {
+struct WaitingRowModel: Decodable, Sendable {
     let title: String
     let word: String
     let kind: String
 }
 
-struct WaitingModel: Decodable {
+struct WaitingModel: Decodable, Sendable {
     let more: Int
     let rows: [WaitingRowModel]
 }
 
-struct CardModel: Decodable, Identifiable {
+struct TaskMetricsModel: Decodable, Sendable {
+    let cache: Int?
+    let speed: String?
+    let speedAveraged: Bool
+}
+
+struct TaskRowModel: Decodable, Identifiable, Sendable {
+    let id: String
+    /// task, moreSubtasks, moreConversations, hostGroupHeader
+    let kind: String
+    let depth: Int
+    let name: String
+    /// running, needsYou, error, done
+    let state: String
+    let word: String
+    let activity: String?
+    let object: String?
+    let sourceBadge: String?
+    let metrics: TaskMetricsModel?
+
+    var isMain: Bool { kind == "task" && depth == 0 }
+}
+
+struct QuotaWindowModel: Decodable, Sendable {
+    let label: String
+    let value: String
+    let ratio: Double?
+    let used: Double?
+    let warn: Bool
+    let resets: String?
+
+    init(label: String, value: String, ratio: Double?, used: Double?, warn: Bool, resets: String? = nil) {
+        self.label = label
+        self.value = value
+        self.ratio = ratio
+        self.used = used
+        self.warn = warn
+        self.resets = resets
+    }
+}
+
+struct QuotaSourceModel: Decodable, Identifiable, Sendable {
+    let poolId: String
+    let sourceLabel: String
+    let plan: String?
+    let isNativeDirect: Bool
+    let stale: Bool
+    let windows: [QuotaWindowModel]
+
+    var id: String { poolId }
+}
+
+struct QuotaSourcesModel: Decodable, Sendable {
+    let showsSourceHeaders: Bool
+    let stale: Bool
+    let sources: [QuotaSourceModel]
+}
+
+struct PinnedQuotaModel: Decodable, Sendable {
+    let provider: String
+    let label: String
+    let swatch: UInt32
+    let defaultLook: Bool
+    let quota: QuotaSourcesModel
+}
+
+struct CardModel: Decodable, Identifiable, Sendable {
     let id: String
     let name: String
     let swatch: UInt32
@@ -107,16 +162,24 @@ struct CardModel: Decodable, Identifiable {
     let defaultLook: Bool
     let phase: String
     let detail: String?
-    let plan: String?
-    let tasks: TasksModel?
-    let meters: [MeterModel]
+    let away: String?
+    let loading: Bool
+    let taskSummary: String?
+    let taskSummaryState: String?
+    let taskRows: [TaskRowModel]
+    let quotaSources: QuotaSourcesModel?
+    let warnings: [String]
     let tokens: TokensModel?
-    let note: [PhraseModel]
     let waiting: WaitingModel
 }
 
-struct CardsModel: Decodable {
+struct CardsModel: Decodable, Sendable {
     let pixel: Bool
+    let summary: String?
+    let urgentSummary: String?
+    let summaryState: String?
+    let pinnedQuota: PinnedQuotaModel?
+    let totalTokens: TokensModel?
     let cards: [CardModel]
 }
 

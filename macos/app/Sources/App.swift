@@ -48,6 +48,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.drawer.apply(frame)
             self.drawer.refreshCard()
             if self.statusItem == nil { self.installStatusItem() }
+            if let tip = frame.trayTooltip, !tip.isEmpty {
+                self.statusItem?.button?.toolTip = tip
+            }
             if self.iconPixel != frame.isPixel {
                 self.iconPixel = frame.isPixel
                 self.statusItem?.button?.image = MenuBarIcon.image(pixel: frame.isPixel)
@@ -147,9 +150,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         drawer.setShown(true)
         drawer.openCard(nil)
+        scheduleTrayCardClose(after: 5)
+    }
+
+    private func scheduleTrayCardClose(after seconds: TimeInterval) {
         trayCardTimer?.invalidate()
-        trayCardTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: false) { [weak self] _ in
-            self?.drawer.closeAllCard()
+        trayCardTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            guard AppController.shared.cardBot == nil else { return }
+            if self.drawer.cards.isOpen && self.drawer.cards.isScrollable && self.drawer.cards.covers(NSEvent.mouseLocation) {
+                self.scheduleTrayCardClose(after: 1.0)
+                return
+            }
+            self.drawer.closeAllCard()
         }
     }
 
@@ -163,15 +176,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func quit() { NSApp.terminate(nil) }
 
-    /// The quota tooltip: each shown agent's windows on one line.
+    /// The quota tooltip from Core (StatusCards.BuildTrayTooltip, deduplicated by PoolId).
     private func refreshTooltip() {
-        AppController.shared.cards(for: nil) { [weak self] model in
-            guard let model else { return }
-            let lines = model.cards.map { card -> String in
-                let meters = card.meters.map { "\($0.label) \($0.value)" }.joined(separator: " · ")
-                return meters.isEmpty ? card.name : "\(card.name): \(meters)"
-            }
-            self?.statusItem?.button?.toolTip = lines.isEmpty ? "Limen" : lines.joined(separator: "\n")
+        if let tip = AppController.shared.frame?.trayTooltip, !tip.isEmpty {
+            statusItem?.button?.toolTip = tip
+        } else {
+            statusItem?.button?.toolTip = "Limen"
         }
     }
 
@@ -232,7 +242,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             entry.image = MenuImages.face(agent: other.id, look: other.look, swatch: other.swatch, pixel: pixel)
             shown.addItem(entry)
         }
-        let shownItem = NSMenuItem(title: AppStrings.t("Shown agents"), action: nil, keyEquivalent: "")
+        let shownItem = NSMenuItem(title: AppStrings.t("Shown models"), action: nil, keyEquivalent: "")
         shownItem.image = icon("agents")
         shownItem.submenu = shown
         menu.addItem(shownItem)

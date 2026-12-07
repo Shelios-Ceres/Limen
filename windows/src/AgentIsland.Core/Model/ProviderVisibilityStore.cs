@@ -47,22 +47,20 @@ public sealed class ProviderVisibilityStore : INotifyPropertyChanged
         ? IsDetected(DisplayProvider.Grok) || IsDetected(DisplayProvider.Cursor)
         : IsDetected(provider);
 
-    /// Windows 端为纯宿主数据源启停（已安装默认启用、未安装恒禁用，不将 Cursor 耦合到 Grok）；
-    /// macOS 端保留旧的字符折叠语义（Cursor 跟随 Grok）。
-    public bool IsShown(DisplayProvider provider) => OperatingSystem.IsMacOS()
-        ? DrawerStore.Shared.IsShown(provider.Character(), IsCharacterDetected(provider))
-        : DrawerStore.Shared.IsShown(provider, IsDetected(provider));
+    /// 全平台统一为纯宿主数据源启停（已安装默认启用、未安装恒禁用，绝不将 Cursor 耦合到 Grok）。
+    public bool IsShown(DisplayProvider provider) =>
+        DrawerStore.Shared.IsShown(provider, IsDetected(provider));
 
     /// Single accessor for call sites holding a TriggerTool.
     public bool IsVisible(TriggerTool tool) => IsShown(tool.ToDisplayProvider());
 
     public void SetShown(DisplayProvider provider, bool shown) =>
-        DrawerStore.Shared.SetShown(OperatingSystem.IsMacOS() ? provider.Character() : provider, shown);
+        DrawerStore.Shared.SetShown(provider, shown);
 
     /// Hidden by the user: out of the drawer, its menus, Usage & cost and
     /// the Agents page's own groups.
     public bool IsHidden(DisplayProvider provider) =>
-        DrawerStore.Shared.IsHidden(OperatingSystem.IsMacOS() ? provider.Character() : provider);
+        DrawerStore.Shared.IsHidden(provider);
 
     public bool ClaudeDetected => IsDetected(DisplayProvider.Claude);
     public bool CodexDetected => IsDetected(DisplayProvider.Codex);
