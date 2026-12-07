@@ -122,12 +122,17 @@ internal sealed partial class DrawerWindow
         // A session's error takes the place of the network line that just played the same cue.
         var cued = bot.PhaseLine && bot.Bubble is { IsOpen: true } && bot.Phase == AgentPhase.NetworkTrouble && cue == "error";
         bot.PhaseLine = false;
-        // Pixel: 5.5 s (4.5 s and a second for the heading), a summary 7 s.
-        // Classic: by length, and a request at least eight seconds.
+        // Pixel: 5.5 s (4.5 s and a second for the heading), scheduled report 6.5 s, a summary 7 s.
+        // Classic: by length, scheduled report at least 6.5 s, and a request at least eight seconds.
         var weight = Weight(line);
+        var isScheduledUpdate = !speech.IsSummary && speech.First.Kind == SessionEventKind.ScheduledUpdate;
         var linger = pixel
-            ? TimeSpan.FromSeconds(speech.IsSummary ? 7 : 5.5)
-            : TimeSpan.FromSeconds(speech.NeedsAnswer ? Math.Max(8, Math.Clamp(2 + 0.05 * weight, 4.5, 9)) : Math.Clamp(2 + 0.05 * weight, 4.5, 9));
+            ? TimeSpan.FromSeconds(speech.IsSummary ? 7 : isScheduledUpdate ? 6.5 : 5.5)
+            : TimeSpan.FromSeconds(speech.NeedsAnswer
+                ? Math.Max(8, Math.Clamp(2 + 0.05 * weight, 4.5, 9))
+                : isScheduledUpdate
+                    ? Math.Max(6.5, Math.Clamp(2 + 0.05 * weight, 4.5, 9))
+                    : Math.Clamp(2 + 0.05 * weight, 4.5, 9));
         Say(bot, line, kind, linger);
         if (pixel)
         {
@@ -144,6 +149,7 @@ internal sealed partial class DrawerWindow
     private static LineKind PopOf(SessionEventKind kind) => kind switch
     {
         SessionEventKind.Done => LineKind.Done,
+        SessionEventKind.ScheduledUpdate => LineKind.Waiting,
         SessionEventKind.Error or SessionEventKind.TaskSkipped => LineKind.Error,
         SessionEventKind.Mail => LineKind.Plain,
         _ => LineKind.Waiting,
@@ -152,7 +158,7 @@ internal sealed partial class DrawerWindow
     /// Classic's one-shot cue for an event (its engine's `cue`).
     private static string CueOf(SessionEventKind kind) => kind switch
     {
-        SessionEventKind.Done => "done",
+        SessionEventKind.Done or SessionEventKind.ScheduledUpdate => "done",
         SessionEventKind.Question => "ask",
         SessionEventKind.Approval => "alert",
         SessionEventKind.Mail => "",

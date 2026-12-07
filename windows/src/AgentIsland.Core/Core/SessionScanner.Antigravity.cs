@@ -24,7 +24,7 @@ public static partial class SessionScanner
     internal sealed record AntigravitySub(string Id, string TypeName, string Role, bool Killed);
 
     private sealed record AntigravityConversation(
-        string Id, string TranscriptPath, AntigravityRow? Row, ScannedSession Session, bool Asking);
+        string Id, string TranscriptPath, FileFacts Facts, AntigravityRow? Row, ScannedSession Session, bool Asking);
 
     /// Antigravity keeps a readable transcript per conversation at
     /// `<root>/brain/<conversation-id>/.system_generated/logs/transcript_full.jsonl`
@@ -54,7 +54,8 @@ public static partial class SessionScanner
                 var conversation = Path.GetFileName(conversationDir);
                 var path = Path.Combine(
                     conversationDir, ".system_generated", "logs", "transcript_full.jsonl");
-                if (!Facts(path).Exists) continue;
+                var facts = Facts(path);
+                if (!facts.Exists) continue;
                 rows.TryGetValue(conversation, out var row);
                 var state = SessionState(path, now, lastWorking, null, SessionTurnState.Antigravity);
                 var turn = ReadTurn(path, SessionTurnState.Antigravity, p => TailLines(p)).Turn;
@@ -86,10 +87,11 @@ public static partial class SessionScanner
                     PendingPrompt = asking ? new PhaseReading(AgentPhase.Asking, lastCall, state.Modified) : null,
                     Model = SessionModel(path, SessionTurnState.Antigravity),
                 };
-                conversations[conversation] = new AntigravityConversation(conversation, path, row, session, asking);
+                conversations[conversation] = new AntigravityConversation(conversation, path, facts, row, session, asking);
             }
             var childrenOf = parentOf.GroupBy(pair => pair.Value, pair => pair.Key, StringComparer.Ordinal)
                 .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
+            var hostClosed = AntigravityProgramRunning(rootName) == false;
             foreach (var conversation in conversations.Values)
             {
                 if (parentOf.ContainsKey(conversation.Id)) continue;
@@ -100,6 +102,21 @@ public static partial class SessionScanner
                     && AntigravityLiveSince(session.SessionId, childrenOf, conversations, subs, new HashSet<string>(StringComparer.Ordinal) { session.SessionId }) is { } since)
                 {
                     session = session with { Status = ActivityState.Working, Modified = since > session.Modified ? since : session.Modified, TurnEnded = false };
+                }
+                var schedule = AntigravityScheduleTracker.Observe(
+                    session.SessionId, conversation.TranscriptPath, conversation.Facts, now);
+                if (schedule.HasActiveTasks || schedule.WakeupReplyKey is not null)
+                {
+                    var activeCount = hostClosed ? 0 : schedule.ActiveTaskCount;
+                    var hasWaiting = !hostClosed && schedule.HasActiveTasks && session.Status == ActivityState.Idle;
+                    session = session with
+                    {
+                        ScheduledTaskCount = activeCount,
+                        HasScheduledWaiting = hasWaiting,
+                        ScheduledReplyKey = schedule.WakeupReplyKey,
+                        ScheduledReplyAtUtc = schedule.WakeupReplyAtUtc,
+                        ScheduledReplyIsBackground = schedule.WakeupReplyKind == AntigravityWakeupKind.BackgroundTask,
+                    };
                 }
                 if (TaskTreesEnabled && session.Status != ActivityState.Idle && childrenOf.ContainsKey(session.SessionId))
                 {

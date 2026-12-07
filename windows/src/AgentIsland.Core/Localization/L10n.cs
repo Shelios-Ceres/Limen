@@ -569,6 +569,15 @@ public static class L10n
         ["Not detected — run grok once"] = "未检测到 — 先运行一次 grok",
         ["Sign in with the grok CLI"] = "请用 grok CLI 登录",
         ["Show in the drawer and its menus"] = "在抽屉和菜单中显示",
+        // AGY /schedule & background task waiting / wakeup report copy (n05).
+        ["Scheduled check reported back"] = "定时任务刚发来新汇报",
+        ["Background task reported back"] = "后台任务刚发来新汇报",
+        ["Scheduled"] = "定时等待中",
+        ["Scheduled (card)"] = "定时等待中",
+        ["Scheduled (short)"] = "定时等待中",
+        ["Reported"] = "刚汇报",
+        ["{0} (reported)"] = "{0}汇报",
+        ["{0} scheduled tasks"] = "{0} 个定时任务",
     };
     /// English display overrides, mirroring macOS en.lproj where key and
     /// value diverge: the key namespace is frozen history, the values carry
@@ -642,5 +651,9 @@ public static class L10n
         ["Connection dropped"] = "Connection dropped",
         ["Reconnecting · attempt {0}"] = "Reconnecting · attempt {0}",
         ["Resting (dormant)"] = "Sleeping",
+        ["Scheduled (card)"] = "Scheduled",
+        ["Scheduled (short)"] = "Scheduled",
+        ["{0} (reported)"] = "{0}",
+        ["{0} scheduled tasks"] = "{0} tasks",
     };
 }

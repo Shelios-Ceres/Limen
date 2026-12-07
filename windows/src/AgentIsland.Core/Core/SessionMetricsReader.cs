@@ -255,7 +255,7 @@ internal sealed class KimiMetricsParser : MetricsParser
 /// 速度改用一段时间内的平均（用户 12/1 定）：最近一步往前 5 分钟内的步骤，输出合计 ÷ 有效时长。
 /// 有效时长是相邻两步间隔的累加；间隔超过 30 秒的当作停顿，那一步的时间和输出都不算。不足 3 步或有效时长不足 30 秒不出数。
 /// 秒级时间戳的误差在这么长的窗口里可以忽略。两步之间也包括工具运行的时间，所以它是“干活时每秒
-/// 平均产出多少 token”，不是单次生成速度；卡上写“约 … tok/s（5 分钟均值）”。实测见 notes/agy-speed-window-20261201.md。
+/// 平均产出多少 token”，不是单次生成速度；卡上写“约 … tok/s（5 分钟均值）”。
 internal sealed class AntigravityMetricsParser : MetricsParser
 {
     internal static readonly TimeSpan SpeedWindow = TimeSpan.FromMinutes(5);

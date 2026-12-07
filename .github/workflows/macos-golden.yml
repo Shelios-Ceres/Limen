@@ -33,3 +33,4 @@ jobs:
           path: |
             out/golden
             golden-summary.txt
+          retention-days: 7

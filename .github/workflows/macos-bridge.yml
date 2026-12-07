@@ -85,3 +85,4 @@ jobs:
         with:
           name: bridge-results
           path: bridge-results.md
+          retention-days: 7

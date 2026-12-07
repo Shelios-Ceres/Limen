@@ -43,6 +43,9 @@ public static class BotLines
     {
         SessionEventKind.TaskSkipped => L10n.Tr("A scheduled task couldn't run."),
         SessionEventKind.Mail => L10n.Tr(MailLines[random.Next(MailLines.Length)]),
+        SessionEventKind.ScheduledUpdate => L10n.Tr(item.IsBackgroundTask
+            ? "Background task reported back"
+            : "Scheduled check reported back"),
         _ => PhaseOf(item.Kind) is { } phase && Lines.TryGetValue(phase, out var lines)
             ? L10n.Tr(lines[random.Next(lines.Length)])
             : null,
@@ -55,6 +58,7 @@ public static class BotLines
         SessionEventKind.Question => classic ? "Asking" : "Question",
         SessionEventKind.Approval => classic ? "Needs OK" : "Approval",
         SessionEventKind.Mail => "Mail",
+        SessionEventKind.ScheduledUpdate => "Reported",
         _ => "Error",
     });
 

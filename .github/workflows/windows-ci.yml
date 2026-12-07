@@ -59,3 +59,4 @@ jobs:
           name: Limen-win-x64-test
           path: windows/dist/Limen-*.zip
           if-no-files-found: error
+          retention-days: 7

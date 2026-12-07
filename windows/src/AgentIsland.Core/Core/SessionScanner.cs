@@ -398,6 +398,7 @@ public static partial class SessionScanner
         ColdLogs.Clear();
         ColdFiles.Clear();
         AntigravityHistories.Clear();
+        AntigravityScheduleTracker.ClearCache();
         GrokTitles.Clear();
         _codexTitles = new("", new());
         _kimiRoutedModels = new("", new());

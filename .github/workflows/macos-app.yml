@@ -205,12 +205,14 @@ jobs:
           name: Limen-macos-test
           path: out/package
           if-no-files-found: error
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: Limen-app-icon
           path: out/icon
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -219,18 +221,21 @@ jobs:
           path: |
             out/uitest
             out/bench-loop.txt
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: Limen-renders
           path: out/renders
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: Limen-groups
           path: out/groups
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -242,3 +247,4 @@ jobs:
             out/render.log
             out/diagnose.txt
             out/selftest.txt
+          retention-days: 7

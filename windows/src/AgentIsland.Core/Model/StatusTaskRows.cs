@@ -243,6 +243,7 @@ public static class StatusTaskRows
             .Select(session => Main(session, phases.TryGetValue(session.Id, out var reading) ? reading : null, now, canonicalTarget))
             .OfType<MainTask>()
             .Select(main => metrics is not null && main.Row.State == StatusTaskState.Running
+                && !main.IsScheduledWaiting
                 && metrics.TryGetValue(main.Session.Id, out var own) && StatusMetrics.From(own, now) is { } shown
                     ? main with { Row = main.Row with { Metrics = shown } }
                     : main)
@@ -346,7 +347,7 @@ public static class StatusTaskRows
         _ => 3,
     };
 
-    private sealed record MainTask(ScannedSession Session, StatusTaskRow Row);
+    private sealed record MainTask(ScannedSession Session, StatusTaskRow Row, bool IsScheduledWaiting = false);
 
     /// 主对话一行：D4，主对话一轮做完算“等你回复”；出错和做完的留 15 分钟；有未读消息的算等你。
     private static MainTask? Main(
@@ -364,19 +365,19 @@ public static class StatusTaskRows
                 state = StatusTaskState.NeedsYou;
                 break;
             case AgentPhase.Failed or AgentPhase.AuthRequired:
-                if (ended) return session.UnreadMail.Count > 0 ? Mail(session, isCrossHost) : null;
+                if (ended) return IdleFallback(session, now, isCrossHost);
                 state = StatusTaskState.Error;
                 break;
             case AgentPhase.NetworkTrouble:
-                if (session.TurnEnded && ended) return session.UnreadMail.Count > 0 ? Mail(session, isCrossHost) : null;
+                if (session.TurnEnded && ended) return IdleFallback(session, now, isCrossHost);
                 state = StatusTaskState.Error;
                 break;
             case AgentPhase.Finished:
-                if (ended) return session.UnreadMail.Count > 0 ? Mail(session, isCrossHost) : null;
+                if (ended) return IdleFallback(session, now, isCrossHost);
                 state = StatusTaskState.NeedsYou;
                 break;
             case AgentPhase.Idle:
-                return session.UnreadMail.Count > 0 ? Mail(session, isCrossHost) : null;
+                return IdleFallback(session, now, isCrossHost);
             default:
                 state = StatusTaskState.Running;
                 break;
@@ -399,6 +400,42 @@ public static class StatusTaskRows
     private static bool IsCrossHostFor(ScannedSession session, DisplayProvider? targetCharacter) =>
         targetCharacter is { } target
         && session.Tool.ToDisplayProvider() != target;
+
+    private static MainTask? IdleFallback(ScannedSession session, DateTimeOffset now, bool isCrossHost)
+    {
+        if (session.UnreadMail.Count > 0) return Mail(session, isCrossHost);
+        if (session.HasScheduledWaiting || session.ScheduledTaskCount > 0)
+            return ScheduledWaiting(session, now, isCrossHost);
+        return null;
+    }
+
+    private static MainTask ScheduledWaiting(ScannedSession session, DateTimeOffset now, bool isCrossHost)
+    {
+        string? detail = null;
+        if (session.ScheduledReplyAtUtc is { } replyUtc)
+        {
+            var replyAt = new DateTimeOffset(DateTime.SpecifyKind(replyUtc, DateTimeKind.Utc));
+            var age = now > replyAt ? now - replyAt : TimeSpan.Zero;
+            detail = L10n.TrFormat("{0} (reported)", Formatting.RelativeAgo(age, L10n.IsChinese));
+        }
+        else if (session.ScheduledTaskCount > 1)
+        {
+            detail = L10n.TrFormat("{0} scheduled tasks", session.ScheduledTaskCount);
+        }
+        return new MainTask(session, new StatusTaskRow(
+            session.Id,
+            StatusRowKind.Task,
+            0,
+            MainName(session.Label),
+            StatusTaskState.Running,
+            L10n.Tr("Scheduled (short)"))
+        {
+            Activity = L10n.Tr("Scheduled (card)"),
+            Object = detail,
+            SourceBadge = null,
+            IsCrossHost = isCrossHost,
+        }, IsScheduledWaiting: true);
+    }
 
     private static MainTask Mail(ScannedSession session, bool isCrossHost)
     {

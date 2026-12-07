@@ -55,4 +55,19 @@ public sealed record ScannedSession(
     /// The latest valid model id observed in this session's transcript tail (or cached
     /// across tail rollovers). ScannedSession.Tool always stays the real host tool.
     public string? Model { get; init; }
+
+    /// Active scheduled or background tasks waiting inside this session (host-agnostic).
+    public int ScheduledTaskCount { get; init; }
+
+    /// True when the session is actively holding a scheduled/background wait while otherwise Idle.
+    public bool HasScheduledWaiting { get; init; }
+
+    /// Monotonic edge key of the latest scheduled/background wakeup reply.
+    public string? ScheduledReplyKey { get; init; }
+
+    /// UTC timestamp when the latest scheduled/background wakeup reply was written.
+    public DateTime? ScheduledReplyAtUtc { get; init; }
+
+    /// True when the latest wakeup reply came from a background task rather than a Cron/Timer schedule.
+    public bool ScheduledReplyIsBackground { get; init; }
 }

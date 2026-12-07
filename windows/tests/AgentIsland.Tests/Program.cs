@@ -255,6 +255,7 @@ public static class Program
                 ("PhaseA2ArchitectureTests", PhaseA2ArchitectureTests.RunAll, null),
                 ("PhaseB1BridgeContractTests", PhaseB1BridgeContractTests.RunAll, null),
                 ("PhaseB2MacAgyProbeTests", PhaseB2MacAgyProbeTests.RunAll, null),
+                ("N05ScheduleWakeupTests", N05ScheduleWakeupTests.RunAll, null),
             };
             foreach (var (name, run, windowsOnly) in suites)
             {

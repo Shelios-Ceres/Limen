@@ -79,8 +79,8 @@ public sealed class SpeechQueue
             .ThenBy(x => x.Index)
             .Select(x => x.Event)
             .ToList();
-        // "N sessions need you" would be wrong for mail: it always speaks alone.
-        var mergeable = ordered.Where(e => e.Kind != SessionEventKind.Mail).ToList();
+        // "N sessions need you" would be wrong for mail or a scheduled report: they speak alone.
+        var mergeable = ordered.Where(e => e.Kind is not (SessionEventKind.Mail or SessionEventKind.ScheduledUpdate)).ToList();
         var say = mergeable.Count >= Rules.MergeAt ? mergeable : new List<SessionEvent> { ordered[0] };
         foreach (var item in say) _queued.Remove(item);
         _shownAt = now;
@@ -107,7 +107,9 @@ public sealed class SpeechQueue
         _queued.RemoveAll(Gone);
         return Shown is { } shown && shown.Events.All(Gone);
 
-        bool Gone(SessionEvent e) => e.Kind != SessionEventKind.TaskSkipped && !waitingKeys.Contains(e.Key);
+        bool Gone(SessionEvent e) =>
+            e.Kind is not (SessionEventKind.TaskSkipped or SessionEventKind.ScheduledUpdate)
+            && !waitingKeys.Contains(e.Key);
     }
 
     /// Everything the card's list holds is no longer news.

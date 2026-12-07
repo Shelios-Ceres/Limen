@@ -315,14 +315,31 @@ public sealed class ActivityMonitor : INotifyPropertyChanged
     /// working agent cannot be getting anywhere.
     internal static List<ScannedSession> Settle(List<ScannedSession> sessions, IReadOnlySet<TriggerTool> gone, bool offline,
         IReadOnlySet<TriggerTool>? desktopGone = null) =>
-        sessions.ConvertAll(session => session.Status switch
+        sessions.ConvertAll(session =>
         {
-            // A desktop-hosted session follows its app's process; every other follows its CLI's.
-            ActivityState.Working or ActivityState.NetworkTrouble when (session.DesktopHosted ? desktopGone is { } d && d.Contains(session.Tool) : gone.Contains(session.Tool)) =>
-                // 进程没了，会话已被放弃：它的子任务也不再展示。
-                session with { Status = ActivityState.Idle, PendingPrompt = null, Children = Array.Empty<TaskNode>(), ChildrenOmitted = 0, ChildrenOmittedRunning = 0 },
-            ActivityState.Working when offline => session with { Status = ActivityState.NetworkTrouble },
-            _ => session,
+            var hostGone = session.DesktopHosted
+                ? desktopGone is { } d && d.Contains(session.Tool)
+                : gone.Contains(session.Tool);
+            return session.Status switch
+            {
+                // A desktop-hosted session follows its app's process; every other follows its CLI's.
+                ActivityState.Working or ActivityState.NetworkTrouble when hostGone =>
+                    // 进程没了，会话已被放弃：它的子任务和定时等待也不再展示。
+                    session with
+                    {
+                        Status = ActivityState.Idle,
+                        PendingPrompt = null,
+                        Children = Array.Empty<TaskNode>(),
+                        ChildrenOmitted = 0,
+                        ChildrenOmittedRunning = 0,
+                        ScheduledTaskCount = 0,
+                        HasScheduledWaiting = false,
+                    },
+                ActivityState.Working when offline => session with { Status = ActivityState.NetworkTrouble },
+                _ when hostGone && (session.HasScheduledWaiting || session.ScheduledTaskCount > 0) =>
+                    session with { ScheduledTaskCount = 0, HasScheduledWaiting = false },
+                _ => session,
+            };
         });
 
     private void Apply(List<ScannedSession> sessions, DateTimeOffset now)

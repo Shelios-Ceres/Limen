@@ -601,9 +601,14 @@ public static class AppModel
         }
         bot.PhaseLine = false;
         var weight = text.Sum(ch => ch is >= '⺀' and <= '鿿' or >= '가' and <= '힯' or >= '＀' and <= '￯' ? 2 : 1);
+        var isScheduledUpdate = !speech.IsSummary && speech.First.Kind == SessionEventKind.ScheduledUpdate;
         var linger = pixel
-            ? (speech.IsSummary ? 7 : 5.5)
-            : speech.NeedsAnswer ? Math.Max(8, Math.Clamp(2 + 0.05 * weight, 4.5, 9)) : Math.Clamp(2 + 0.05 * weight, 4.5, 9);
+            ? (speech.IsSummary ? 7 : isScheduledUpdate ? 6.5 : 5.5)
+            : speech.NeedsAnswer
+                ? Math.Max(8, Math.Clamp(2 + 0.05 * weight, 4.5, 9))
+                : isScheduledUpdate
+                    ? Math.Max(6.5, Math.Clamp(2 + 0.05 * weight, 4.5, 9))
+                    : Math.Clamp(2 + 0.05 * weight, 4.5, 9);
         json.WriteStartObject("speech");
         json.WriteString("line", text);
         json.WriteString("kind", kind);
@@ -625,6 +630,7 @@ public static class AppModel
     private static string PopOf(SessionEventKind kind) => kind switch
     {
         SessionEventKind.Done => "done",
+        SessionEventKind.ScheduledUpdate => "waiting",
         SessionEventKind.Error or SessionEventKind.TaskSkipped => "error",
         SessionEventKind.Mail => "plain",
         _ => "waiting",
@@ -632,7 +638,7 @@ public static class AppModel
 
     private static string CueOf(SessionEventKind kind) => kind switch
     {
-        SessionEventKind.Done => "done",
+        SessionEventKind.Done or SessionEventKind.ScheduledUpdate => "done",
         SessionEventKind.Question => "ask",
         SessionEventKind.Approval => "alert",
         SessionEventKind.Mail => "",

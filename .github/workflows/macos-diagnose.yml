@@ -67,6 +67,7 @@ jobs:
         with:
           name: Limen-diagnose
           path: out/Limen-diagnose
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         with:
@@ -74,3 +75,4 @@ jobs:
           path: |
             out/diagnose-runner.txt
             out/diagnose-runner.json
+          retention-days: 7

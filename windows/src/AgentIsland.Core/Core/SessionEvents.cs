@@ -19,6 +19,8 @@ public enum SessionEventKind
     TaskSkipped,
     /// Unread mail from another session sits in the session's mailbox.
     Mail,
+    /// A scheduled or background task woke the session and reported back.
+    ScheduledUpdate,
 }
 
 /// One thing a session wants, or wanted at a moment. Key identifies it for
@@ -38,6 +40,9 @@ public sealed record SessionEvent(
 
     /// The latest model id observed on the source session, used for model-family routing.
     public string? Model { get; init; }
+
+    /// True when a ScheduledUpdate came from a background task rather than a Cron/Timer schedule.
+    public bool IsBackgroundTask { get; init; }
 }
 
 /// What one scan found: Fresh is what turned up since the last scan, Waiting
@@ -52,12 +57,14 @@ public sealed class SessionEventDetector
     /// A turn that ended longer ago than this is not news, however a scan
     /// came to see it first (a session file that appeared late, say).
     private static readonly TimeSpan FreshFor = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan ScheduledFreshFor = TimeSpan.FromMinutes(5);
     private const int SeenLimit = 4000;
 
     private readonly Func<TriggerTool, string, DateTimeOffset, PhaseReading?> _classify;
     private readonly Func<IReadOnlyList<SkippedTask>> _skips;
     private readonly HashSet<string> _seen = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MailState> _mail = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _lastScheduledReplyKey = new(StringComparer.Ordinal);
     private bool _primed;
 
     /// What the detector knows of a session's mailbox: every file name it has
@@ -86,14 +93,59 @@ public sealed class SessionEventDetector
     {
         var fresh = new List<SessionEvent>();
         var waiting = new List<SessionEvent>();
-        foreach (var session in ActivityMonitor.LatestSessions(sessions))
+        var latest = ActivityMonitor.LatestSessions(sessions).ToList();
+        var scheduledUpdatedSessions = new HashSet<string>(StringComparer.Ordinal);
+
+        // Track scheduled/background wakeup replies per session: first scan only learns
+        // existing keys silently; later scans emit once when the key strictly changes
+        // within the 5-minute freshness window.
+        foreach (var session in latest)
+        {
+            if (string.IsNullOrEmpty(session.ScheduledReplyKey)) continue;
+            var key = session.ScheduledReplyKey;
+            var changed = !_lastScheduledReplyKey.TryGetValue(session.Id, out var previous)
+                || !string.Equals(previous, key, StringComparison.Ordinal);
+            _lastScheduledReplyKey[session.Id] = key;
+            if (!changed) continue;
+            var added = _seen.Add(key);
+            if (!_primed || !added) continue;
+            var replyAt = session.ScheduledReplyAtUtc is { } utc
+                ? new DateTimeOffset(DateTime.SpecifyKind(utc, DateTimeKind.Utc))
+                : session.Modified;
+            if (now - replyAt > ScheduledFreshFor) continue;
+            scheduledUpdatedSessions.Add(session.Id);
+            fresh.Add(new SessionEvent(
+                session.Tool,
+                session.SessionId,
+                session.Label,
+                SessionEventKind.ScheduledUpdate,
+                key,
+                replyAt)
+            {
+                Model = session.Model,
+                IsBackgroundTask = session.ScheduledReplyIsBackground,
+            });
+        }
+
+        foreach (var session in latest)
         {
             if (Wait(session, now, session.Label) is not { } item) continue;
             waiting.Add(item);
-            if (_seen.Add(item.Key) && _primed && IsNews(item, now)) fresh.Add(item);
+            if (_seen.Add(item.Key) && _primed && IsNews(item, now))
+            {
+                // A wakeup reply that also ended the turn as Done already notifies via
+                // ScheduledUpdate (same scan or across adjacent scans); suppress the
+                // duplicate Done bubble while keeping its key recorded in _seen.
+                if (item.Kind == SessionEventKind.Done
+                    && (scheduledUpdatedSessions.Contains(session.Id) || MatchesScheduledReplyTurn(session)))
+                {
+                    continue;
+                }
+                fresh.Add(item);
+            }
         }
 
-        foreach (var session in ActivityMonitor.LatestSessions(sessions))
+        foreach (var session in latest)
         {
             if (session.UnreadMail.Count == 0) continue;
             var (item, isNew) = Mail(session, now);
@@ -111,10 +163,19 @@ public sealed class SessionEventDetector
         if (_mail.Values.Sum(state => state.Names.Count) > SeenLimit)
         {
             // Only names still unread can come back as news.
-            var unread = sessions.Where(s => s.UnreadMail.Count > 0).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+            var unread = latest.Where(s => s.UnreadMail.Count > 0).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var (id, state) in _mail)
             {
                 if (!unread.Contains(id)) state.Names.Clear();
+            }
+        }
+
+        if (_lastScheduledReplyKey.Count > SeenLimit)
+        {
+            var liveIds = latest.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+            foreach (var id in _lastScheduledReplyKey.Keys.Where(id => !liveIds.Contains(id)).ToList())
+            {
+                _lastScheduledReplyKey.Remove(id);
             }
         }
 
@@ -122,6 +183,7 @@ public sealed class SessionEventDetector
         {
             // Everything still waiting must stay known, or it would speak again.
             var keep = new HashSet<string>(waiting.Select(item => item.Key), StringComparer.Ordinal);
+            foreach (var key in _lastScheduledReplyKey.Values) keep.Add(key);
             _seen.RemoveWhere(key => !keep.Contains(key) && !key.StartsWith("skip:", StringComparison.Ordinal));
         }
 
@@ -155,6 +217,21 @@ public sealed class SessionEventDetector
     /// is news the moment it first shows, however it came to be seen.
     private static bool IsNews(SessionEvent item, DateTimeOffset now) =>
         item.Kind is SessionEventKind.Question or SessionEventKind.Approval || now - item.At < FreshFor;
+
+    /// True when the session's TurnKey ("ag:<replyStep>") matches the trailing step
+    /// of its ScheduledReplyKey ("ag-wakeup:<sid>:<wakeupStep>:<replyStep>"), preventing
+    /// a delayed Done event from firing after ScheduledUpdate already notified.
+    private static bool MatchesScheduledReplyTurn(ScannedSession session)
+    {
+        if (string.IsNullOrEmpty(session.ScheduledReplyKey) || string.IsNullOrEmpty(session.TurnKey))
+            return false;
+        if (!session.TurnKey.StartsWith("ag:", StringComparison.Ordinal))
+            return false;
+        var lastColon = session.ScheduledReplyKey.LastIndexOf(':');
+        if (lastColon < 0 || lastColon + 1 >= session.ScheduledReplyKey.Length)
+            return false;
+        return session.TurnKey.AsSpan(3).SequenceEqual(session.ScheduledReplyKey.AsSpan(lastColon + 1));
+    }
 
     private SessionEvent? Wait(ScannedSession session, DateTimeOffset now, string title)
     {

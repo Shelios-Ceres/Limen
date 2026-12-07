@@ -420,7 +420,7 @@ public static class RoutedActivity
         IReadOnlyDictionary<TriggerTool, AgentPresence> presence,
         DateTimeOffset? now)
     {
-        if (session.Status != ActivityState.Idle || session.UnreadMail.Count > 0) return true;
+        if (session.Status != ActivityState.Idle || session.UnreadMail.Count > 0 || session.HasScheduledWaiting) return true;
         if (now is { } current && current - session.Modified > RoutedIdleHold) return false;
         return presence.TryGetValue(session.Tool, out var p) && p == AgentPresence.Open;
     }
@@ -428,6 +428,7 @@ public static class RoutedActivity
     private static bool IsSessionEligibleForAwakeHold(ScannedSession session, DateTimeOffset? now) =>
         session.Status != ActivityState.Idle
         || session.UnreadMail.Count > 0
+        || session.HasScheduledWaiting
         || now is not { } current
         || current - session.Modified < CrossHostAwakeHold;
 }
