@@ -2,6 +2,7 @@ using System.Numerics;
 using System.Diagnostics;
 using AgentIsland.Localization;
 using AgentIsland.Model;
+using AgentIsland.WinUI.Platform;
 using AgentIsland.WinUI.Shell;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
@@ -56,6 +57,8 @@ internal sealed partial class HoverCard : IDisposable
     private ScrollViewer _scroller = CreateScroller();
     private StackPanel _body = new();
     private readonly Panel _root;
+    private readonly IntPtr _ownerHwnd;
+    private IntPtr _popupHwnd;
     private readonly Compositor _compositor;
     private readonly CompositionPropertySet _size;
     private readonly InsetClip _contentClip;
@@ -65,16 +68,27 @@ internal sealed partial class HoverCard : IDisposable
     // 第二行放不下完整说法、改用短词的任务，和回退成两行的 token 行：卡关闭前不再变回去，
     // 免得说法一换卡就跟着长一行、缩一行。
     private readonly HashSet<string> _shortened = new();
+    // 展开为 4 行的回复预览任务 id，挂在卡实例上，500ms 刷新保留，仅 Close() 时清空。
+    private readonly HashSet<string> _expandedPreviews = new(StringComparer.Ordinal);
+    // 已点击勾选但尚在短暂勾选反馈淡出窗口内的 AckKey，仅 Close() 时清空。
+    private readonly HashSet<string> _optimisticAcked = new(StringComparer.Ordinal);
+    private readonly List<(Microsoft.UI.Dispatching.DispatcherQueueTimer Timer, string AckKey)> _pendingAckCommits = new();
     // 上次构建时各任务行的状态，用来认出“刚进入等你”，只在这时播一次入场。
     private Dictionary<string, StatusTaskState> _rowStates = new();
     // The texts a Classic refresh is swapping in (M4), with their own margins.
     private readonly List<(FrameworkElement Text, Thickness Margin)> _swapping = new();
 
+    public event Action? CardPointerEntered;
+    public event Action? CardPointerExited;
+    public event Action<string>? AckRequested;
+
     private int _generation;
+    private int _pressedInteractive;
     private bool _closing;
     private bool _animating;
     private bool _disposed;
     private bool _scrollable;
+    private bool DeferringRefresh => _pressedInteractive > 0 || _pendingAckCommits.Count > 0;
     private double? _pendingScrollOffset;
     private ScrollViewer? _scrollRestoreTarget;
     private double _width = CardWidth;
@@ -110,9 +124,10 @@ internal sealed partial class HoverCard : IDisposable
 
     /// inWindow keeps the card inside root's window (the preview harness,
     /// whose prints then show the paper's shadow on its surface).
-    public HoverCard(Panel root, bool inWindow = false)
+    public HoverCard(Panel root, bool inWindow = false, IntPtr ownerHwnd = default)
     {
         _root = root;
+        _ownerHwnd = ownerHwnd;
         _body.Margin = BodyMargin(pixel: false);
         _scroller.Content = _body;
         _card = new Border
@@ -123,6 +138,8 @@ internal sealed partial class HoverCard : IDisposable
             VerticalAlignment = VerticalAlignment.Top,
             IsHitTestVisible = false,
         };
+        _card.PointerEntered += OnCardPointerEntered;
+        _card.PointerExited += OnCardPointerExited;
         _host.Width = CardWidth;
         _plate.Children.Add(_paper);
         _plate.Children.Add(_pixelPlate);
@@ -177,15 +194,76 @@ internal sealed partial class HoverCard : IDisposable
         return new Thickness(full.Left - side, 0, full.Right - side, 0);
     }
 
-    /// 仅在卡片处于可滚动态且未关闭时开启命中，让鼠标滚轮直接落到 _scroller；
+    /// 全开卡（未关闭时）开启本体命中，支持移入留驻、已阅打勾、回复预览展开与滚轮；
     /// _stage 不设 Background、_plate.IsHitTestVisible = false，保证外围 24 DIP MotionMargin 透明区永不拦截点击；
-    /// 不可滚动态或关闭动画期间恢复全穿透，避免影响底层窗口与透明区点击测试。
+    /// 关闭动画期间恢复全穿透，避免影响底层窗口。
     private void SetInteractive(bool interactive)
     {
         _popup.IsHitTestVisible = interactive;
         _stage.IsHitTestVisible = interactive;
         _card.IsHitTestVisible = interactive;
         _card.Background = interactive ? TransparentHitBrush : null;
+        if (interactive) EnsurePopupNoActivate();
+    }
+
+    private void EnsurePopupNoActivate(HashSet<IntPtr>? before = null)
+    {
+        if (_disposed || !_popup.IsOpen || _popup.ShouldConstrainToRootBounds || _ownerHwnd == IntPtr.Zero) return;
+        if (_popupHwnd != IntPtr.Zero && Win32.IsWindow(_popupHwnd))
+        {
+            Win32.ApplyNoActivate(_popupHwnd);
+            return;
+        }
+        _popupHwnd = IntPtr.Zero;
+        var popups = Win32.ProcessPopupWindows(_ownerHwnd);
+        if (popups.Count == 0) return;
+
+        if (before is not null)
+        {
+            foreach (var hwnd in popups)
+            {
+                if (!before.Contains(hwnd))
+                {
+                    _popupHwnd = hwnd;
+                    Win32.ApplyNoActivate(hwnd);
+                    return;
+                }
+            }
+        }
+
+        if (_stageBounds is not { } stage || _displayed is not { } shown) return;
+        var origin = new Win32.POINT { X = 0, Y = 0 };
+        if (!Win32.ClientToScreen(_ownerHwnd, ref origin)) return;
+        var expectedLeft = origin.X + (int)Math.Round(stage.Left * shown.Scale);
+        var expectedTop = origin.Y + (int)Math.Round(stage.Top * shown.Scale);
+        var expectedWidth = (int)Math.Round(stage.Width * shown.Scale);
+        var expectedHeight = (int)Math.Round(stage.Height * shown.Scale);
+
+        foreach (var hwnd in popups)
+        {
+            if (!Win32.IsWindowVisible(hwnd) || !Win32.GetWindowRect(hwnd, out var rect)) continue;
+            var w = rect.Right - rect.Left;
+            var h = rect.Bottom - rect.Top;
+            if (Math.Abs(rect.Left - expectedLeft) <= 16
+                && Math.Abs(rect.Top - expectedTop) <= 16
+                && Math.Abs(w - expectedWidth) <= 24
+                && Math.Abs(h - expectedHeight) <= 24)
+            {
+                _popupHwnd = hwnd;
+                Win32.ApplyNoActivate(hwnd);
+                return;
+            }
+        }
+    }
+
+    private void OnCardPointerEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        if (!_disposed && IsOpen) CardPointerEntered?.Invoke();
+    }
+
+    private void OnCardPointerExited(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        if (!_disposed && IsOpen) CardPointerExited?.Invoke();
     }
 
     /// Open and not on its way out.
@@ -232,7 +310,8 @@ internal sealed partial class HoverCard : IDisposable
             _popup.XamlRoot = xamlRoot;
             var dark = Brand.IsDark();
             var request = new Request(sections.ToArray(), pixel, characterRight, anchor, area, reducedMotion,
-                xamlRoot.RasterizationScale, dark, HoverCardContentKey.Create(sections, dark, pixel, FontScale(xamlRoot.RasterizationScale), panel),
+                xamlRoot.RasterizationScale, dark,
+                HoverCardContentKey.Create(sections, dark, pixel, FontScale(xamlRoot.RasterizationScale), panel, _expandedPreviews, _optimisticAcked),
                 string.Join(",", sections.Select(s => (int)s.Card.Provider)), panel);
             if (_displayed is { } before && !SameFrame(before, request)) Hide();
             if (!_popup.IsOpen)
@@ -259,7 +338,7 @@ internal sealed partial class HoverCard : IDisposable
                 _skips++;
                 return;
             }
-            if (_animating)
+            if (_animating || DeferringRefresh)
             {
                 _refresh = request;
                 _skips++;
@@ -366,7 +445,7 @@ internal sealed partial class HoverCard : IDisposable
             CancelPendingScrollRestore();
             _scroller.ChangeView(null, 0, null, disableAnimation: true);
         }
-        SetInteractive(_popup.IsOpen && _scrollable && !_closing);
+        SetInteractive(_popup.IsOpen && !_closing);
         var aim = _aim = request.Anchor.Y + request.Anchor.Height / 2;
         var top = HoverCardLayout.ClampTop(aim, _contentSize.Height, request.Area.Top, request.Area.Bottom);
         var preferredLeft = request.CharacterRight ? request.Anchor.Left - Gap - _width : request.Anchor.Right + Gap;
@@ -605,23 +684,70 @@ internal sealed partial class HoverCard : IDisposable
             // 跨宽切卡（SwitchWidth）起手归位时传 shrinkStage: false，避免截断正在淡出的旧卡。
             if (shrinkStage && _popup.IsOpen && !_closing) ExtendStage(_bounds, shown, shrink: true);
         }
-        SetInteractive(_popup.IsOpen && !_closing && _scrollable);
+        SetInteractive(_popup.IsOpen && !_closing);
         SettleHeight();
         _travelTop = _bounds.Top;
         _travelBottom = _bounds.Bottom;
     }
 
+    private void ReapplyCurrent()
+    {
+        if (_disposed || !IsOpen || (_refresh ?? _displayed) is not { } shown) return;
+        var nextKey = HoverCardContentKey.Create(
+            shown.Sections, shown.Dark, shown.Pixel, FontScale(shown.Scale), shown.Panel, _expandedPreviews, _optimisticAcked);
+        var next = shown with { Key = nextKey };
+        if (_animating || _pendingAckCommits.Count > 0)
+        {
+            _refresh = next;
+            return;
+        }
+        _refresh = null;
+        Present(next, resetScroll: false);
+        Rest();
+    }
+
+    private void FlushDeferredRefreshIfIdle()
+    {
+        if (_disposed || !IsOpen || _animating || DeferringRefresh || _refresh is null) return;
+        _root.DispatcherQueue?.TryEnqueue(FlushDeferredRefreshNow);
+    }
+
+    private void FlushDeferredRefreshNow()
+    {
+        if (_disposed || !IsOpen || _animating || DeferringRefresh || _refresh is not { } refresh) return;
+        _refresh = null;
+        Present(refresh, resetScroll: false);
+        Rest();
+    }
+
+    private void FlushPendingAckCommits()
+    {
+        if (_pendingAckCommits.Count == 0) return;
+        var pending = _pendingAckCommits.ToList();
+        _pendingAckCommits.Clear();
+        foreach (var (timer, ackKey) in pending)
+        {
+            timer.Stop();
+            AckRequested?.Invoke(ackKey);
+        }
+    }
+
     private void Close()
     {
         _generation++;
+        FlushPendingAckCommits();
         CancelPendingScrollRestore();
         _popup.IsOpen = false;
+        _popupHwnd = IntPtr.Zero;
+        _pressedInteractive = 0;
         _scrollable = false;
         SetInteractive(false);
         _scroller.ChangeView(null, 0, null, disableAnimation: true);
         // 标记动画（和减少动效的开关）只在构建时启动：关掉以后再打开同样的内容也要重建。
         _contentKey = null;
         _shortened.Clear();
+        _expandedPreviews.Clear();
+        _optimisticAcked.Clear();
         _metricsBelow.Clear();
         _metricParts.Clear();
         _rowStates = new();
@@ -637,6 +763,8 @@ internal sealed partial class HoverCard : IDisposable
         if (_disposed) return;
         Close();
         _disposed = true;
+        _card.PointerEntered -= OnCardPointerEntered;
+        _card.PointerExited -= OnCardPointerExited;
         _popup.Child = null;
         _root.Children.Remove(_popup);
         ElementCompositionPreview.GetElementVisual(_card).Clip = null;

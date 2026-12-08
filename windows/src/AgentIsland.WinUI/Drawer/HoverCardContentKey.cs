@@ -10,7 +10,14 @@ internal sealed record HoverCardPanel(StatusQuota? Pinned, string PinnedName, St
 /// 卡上看得见的内容：变了才重建。不含时间，也不含“N 分钟前更新”这类卡上已不显示的东西。
 internal static class HoverCardContentKey
 {
-    public static string Create(IReadOnlyList<(StatusCard Card, uint Swatch)> sections, bool dark, bool pixel, double scale, HoverCardPanel? panel = null)
+    public static string Create(
+        IReadOnlyList<(StatusCard Card, uint Swatch)> sections,
+        bool dark,
+        bool pixel,
+        double scale,
+        HoverCardPanel? panel = null,
+        IReadOnlyCollection<string>? expandedPreviews = null,
+        IReadOnlyCollection<string>? optimisticAcked = null)
     {
         var key = new StringBuilder();
         void Add(object? value)
@@ -72,6 +79,16 @@ internal static class HoverCardContentKey
             Add(panel.PinnedSwatch);
             Quota(panel.Pinned);
             Tokens(panel.Total);
+        }
+        if (expandedPreviews is { Count: > 0 })
+        {
+            Add("exp");
+            foreach (var id in expandedPreviews.OrderBy(static s => s, StringComparer.Ordinal)) Add(id);
+        }
+        if (optimisticAcked is { Count: > 0 })
+        {
+            Add("ack");
+            foreach (var ack in optimisticAcked.OrderBy(static s => s, StringComparer.Ordinal)) Add(ack);
         }
         return key.ToString();
     }

@@ -27,13 +27,15 @@ internal sealed partial class DrawerWindow
             // and each look is a process snapshot plus a window walk (2026-12-01: it was every second).
             var lookAround = _clock.Elapsed.TotalSeconds - _presenceAt >= 3;
             var sessions = monitor.Sessions;
-            // 缓存率和速度只有卡上才显示：卡关着不读日志（卡打开时 OpenCard 会立刻补读一次）。
+            // 缓存率、速度与末条回复预览只有卡上才显示：卡关着不读日志（卡打开时 OpenCard 会立刻补读一次）。
             var cardOpen = _card.IsOpen;
-            var (evaluation, presence, metricsChanged) = await Task.Run(() => (
+            var showPreviews = DrawerStore.Shared.ShowReplyPreview;
+            var (evaluation, presence, metricsChanged, previewsChanged) = await Task.Run(() => (
                 RoutedActivity.EvaluateByModel(sessions, now, isOffline),
                 lookAround ? AgentPresences.Now() : null,
                 // 缓存率和速度也在这里读（本机日志尾部，每个会话最多 5 秒一次），不占 UI 线程。
-                cardOpen && SessionMetricsStore.Shared.Refresh(sessions)));
+                cardOpen && SessionMetricsStore.Shared.Refresh(sessions),
+                cardOpen && showPreviews && ReplyPreviewStore.Shared.Refresh(sessions)));
             if (_closed) return;
             var seconds = _clock.Elapsed.TotalSeconds;
             var presenceChanged = false;
@@ -61,8 +63,8 @@ internal sealed partial class DrawerWindow
             }
             if (anyRestToggled) RestStateChanged?.Invoke();
             // A task can start or end without the shown phase changing, or a host's
-            // presence can change a resting card's caption.
-            if (recounted || presenceChanged) RefreshCard();
+            // presence or reply preview can change the card.
+            if (recounted || presenceChanged || previewsChanged) RefreshCard();
             // 卡开着时每 5 秒换一次缓存率和速度：读数变了，或者速度因为太久没有新输出该藏了。
             else if (_card.IsOpen && (metricsChanged || seconds - _metricsCardAt >= SessionMetricsStore.Interval.TotalSeconds))
             {

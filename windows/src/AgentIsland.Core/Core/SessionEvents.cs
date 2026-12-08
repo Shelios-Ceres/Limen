@@ -239,8 +239,9 @@ public sealed class SessionEventDetector
         if (session.PendingPrompt is { } prompt && prompt.Phase is AgentPhase.Asking or AgentPhase.Approving)
             return Prompt(session, title, prompt, now);
 
-        // A question stays open while the connection drops under it.
-        if (session.Status is ActivityState.Working or ActivityState.NetworkTrouble && session.TranscriptPath is { } working
+        // A question stays open while the connection drops under it — unless locally acknowledged.
+        if (!session.PromptAcked
+            && session.Status is ActivityState.Working or ActivityState.NetworkTrouble && session.TranscriptPath is { } working
             && _classify(session.Tool, working, now) is { } reading
             && reading.Phase is AgentPhase.Asking or AgentPhase.Approving)
         {

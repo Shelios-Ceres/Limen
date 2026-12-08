@@ -115,6 +115,11 @@ final class DrawerController {
         panel.isReleasedWhenClosed = false
         panel.title = "Limen"
         view.controller = self
+        cards.onAck = { [weak self] ackKey in
+            AppController.shared.ackWaiting(ackKey) { [weak self] in
+                self?.refreshCard()
+            }
+        }
 
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
             self?.layout()
@@ -682,7 +687,7 @@ final class DrawerController {
     private func pollHover(_ pointer: NSPoint) {
         if panel.frame.contains(pointer), slot(at: pointerInView()) != nil {
             pointerMoved(pointerInView())
-        } else if cards.isOpen, hoverBot != nil, !(cards.isScrollable && cards.covers(pointer)), cardClose == nil || !(cardClose!.isValid) {
+        } else if cards.isOpen, hoverBot != nil, !cards.covers(pointer), cardClose == nil || !(cardClose!.isValid) {
             cardIntent?.invalidate()
             cardClose = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in self?.closeCardUnlessHovered() }
         }
@@ -712,7 +717,7 @@ final class DrawerController {
 
     private func closeCardUnlessHovered() {
         cardClose?.invalidate()
-        if cards.isScrollable && cards.covers(NSEvent.mouseLocation) {
+        if cards.covers(NSEvent.mouseLocation) {
             cardClose = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: false) { [weak self] _ in self?.closeCardUnlessHovered() }
             return
         }

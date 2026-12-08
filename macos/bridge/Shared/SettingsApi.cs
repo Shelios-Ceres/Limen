@@ -99,6 +99,7 @@ public static class SettingsApi
             json.WriteStartObject("drawer");
             json.WriteString("theme", store.Theme == CharacterTheme.Pixel ? "pixel" : "classic");
             json.WriteBoolean("speech", store.SpeechBubbles);
+            json.WriteBoolean("showReplyPreview", store.ShowReplyPreview);
             json.WriteString("side", store.Side == DrawerSide.Right ? "right" : "left");
             json.WriteNumber("offset", store.Offset);
             json.WriteBoolean("locked", store.Locked);
@@ -405,6 +406,7 @@ public static class SettingsApi
                 case "interval": RefreshIntervalStore.Shared.Seconds = property.Value.GetInt32(); break;
                 case "showsRemaining": QuotaDisplayModeStore.Shared.ShowsRemaining = property.Value.GetBoolean(); break;
                 case "tokenMode": TokenCountModeStore.Shared.Mode = property.Value.GetString() == "billable" ? TokenCountMode.Billable : TokenCountMode.All; break;
+                case "showReplyPreview": DrawerStore.Shared.ShowReplyPreview = property.Value.GetBoolean(); break;
             }
         }
         return Json.Write(json => json.WriteBoolean("ok", true));

@@ -358,7 +358,9 @@ enum Sample {
             taskSummary: RenderText.t("{0} need you", "1"), taskSummaryState: "waiting",
             taskRows: [
                 TaskRowModel(id: "c1", kind: "task", depth: 0, name: "Fix schema migration", state: "needsYou", word: RenderText.t("Needs OK (short)"),
-                             activity: RenderText.t("Waiting for your approval (card)"), object: nil, sourceBadge: nil, metrics: nil),
+                             activity: RenderText.t("Waiting for your approval (card)"), object: nil, sourceBadge: nil, metrics: nil,
+                             canAck: true, ackKey: "codex|c1|turn:sample",
+                             replyPreview: "Updated the migration script and verified all tests pass locally."),
             ],
             quotaSources: QuotaSourcesModel(
                 showsSourceHeaders: false, stale: false,

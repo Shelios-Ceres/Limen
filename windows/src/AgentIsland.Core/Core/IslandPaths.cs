@@ -160,6 +160,7 @@ public static class IslandPaths
     /// copies them across once.
     public static string AppSupportDir => Path.Combine(RoamingAppData, "Limen");
     public static string SettingsFile => Path.Combine(AppSupportDir, "settings.json");
+    public static string AckWatermarksFile => Path.Combine(AppSupportDir, "ack-watermarks.v1.json");
 
     /// Caches: %LOCALAPPDATA%\Limen\cache, ~/Library/Caches/Limen on macOS.
     public static string CacheDir => CacheDirOverride ?? (OperatingSystem.IsMacOS()

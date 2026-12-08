@@ -578,6 +578,14 @@ public static class L10n
         ["Reported"] = "刚汇报",
         ["{0} (reported)"] = "{0}汇报",
         ["{0} scheduled tasks"] = "{0} 个定时任务",
+        // HoverCard local ack & redacted reply preview (n06).
+        ["Show reply preview"] = "显示回复预览",
+        ["Reply preview"] = "显示回复预览",
+        ["Show a redacted snippet of the latest assistant reply on hover cards; turning this off clears the cache and skips reading reply text"] = "在悬浮卡上显示经脱敏处理的末条助手回复摘要；关闭后立即清空缓存且不再读取回复正文",
+        ["Mark as read"] = "标为已阅",
+        ["Marked as read"] = "已标为已阅",
+        ["Click to expand"] = "点击展开",
+        ["Click to collapse"] = "点击收起",
     };
     /// English display overrides, mirroring macOS en.lproj where key and
     /// value diverge: the key namespace is frozen history, the values carry

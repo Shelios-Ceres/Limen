@@ -234,6 +234,9 @@ internal sealed partial class HoverCard
             case Border { Child: { } child }:
                 ApplyPixelFace(child, size);
                 break;
+            case ContentControl { Content: UIElement content }:
+                ApplyPixelFace(content, size);
+                break;
             case TextBlock { Tag: SystemFace } name when !L10n.IsChinese:
                 // 系统字体有粗体：主对话名照 Classic 保留 SemiBold。
                 name.FontFamily = SystemFont;

@@ -6,7 +6,7 @@ import AppKit
 
 enum RenderSettings {
     private static let settingsTemplate = """
-    {"drawer":{"theme":"@theme@","speech":true,"side":"right","offset":0.5,"locked":false,"fps":60,"saveBattery":true,"overFullscreen":false,"display":"auto"},
+    {"drawer":{"theme":"@theme@","speech":true,"showReplyPreview":true,"side":"right","offset":0.5,"locked":false,"fps":60,"saveBattery":true,"overFullscreen":false,"display":"auto"},
      "quota":{"interval":300,"presets":[300,900,1800],"showsRemaining":true,"tokenMode":"all","tokenModeLabel":"All tokens (including cache)"},
      "language":"auto","chinese":false,
      "models":[

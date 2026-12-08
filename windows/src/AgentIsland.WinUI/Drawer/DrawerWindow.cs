@@ -256,7 +256,7 @@ internal sealed partial class DrawerWindow : Window
             UpdateMetrics();
         };
         _root.Children.Add(_canvas);
-        _card = new HoverCard(_root);
+        _card = new HoverCard(_root, ownerHwnd: _hwnd);
         Content = _root;
         WirePointer();
 
@@ -281,6 +281,19 @@ internal sealed partial class DrawerWindow : Window
         _guard = Timer(TimeSpan.FromSeconds(1), Guard);
         _cardClose = Timer(TimeSpan.FromMilliseconds(250), CloseCardUnlessHovered);
         _cardIntent = Timer(HoverIntent, OpenCardIfStillHovered);
+        _card.CardPointerEntered += () =>
+        {
+            if (!_closed) _cardClose.Stop();
+        };
+        _card.CardPointerExited += () =>
+        {
+            if (!_closed && _pressed is null && _card.IsOpen)
+            {
+                _cardClose.Interval = TimeSpan.FromMilliseconds(250);
+                _cardClose.Start();
+            }
+        };
+        _card.AckRequested += OnCardAckRequested;
         _momentGuard = Timer(TimeSpan.FromSeconds(1), () => EndMoment(_moment));
         _momentGuard.IsRepeating = false;
         if (Environment.GetEnvironmentVariable("AGENTISLAND_DEBUG_DRAWER_STATS") is { Length: > 0 } statsPath)
@@ -306,6 +319,11 @@ internal sealed partial class DrawerWindow : Window
                 Poll();
                 RefreshCard();
             }
+            else if (e.PropertyName == DrawerStore.ShowReplyPreviewProperty)
+            {
+                if (DrawerStore.Shared.ShowReplyPreview) ReadPreviewsNow();
+                RefreshCard();
+            }
         }));
         Watch(IslandTargetDisplayStore.Shared, Layout);
         ActivityMonitor.Shared.SessionEventsRaised += OnSessionEvents;
@@ -313,6 +331,8 @@ internal sealed partial class DrawerWindow : Window
         // An open card lists what waits; its bot's phase and count can stay put while that list changes.
         ActivityMonitor.Shared.WaitingChanged += RefreshCard;
         _subscriptions.Add(() => ActivityMonitor.Shared.WaitingChanged -= RefreshCard);
+        ActivityMonitor.Shared.AckProjected += OnAckProjected;
+        _subscriptions.Add(() => ActivityMonitor.Shared.AckProjected -= OnAckProjected);
         Watch(UsageStore.Shared, () =>
         {
             if (RosterNeedsRelayout()) Layout();

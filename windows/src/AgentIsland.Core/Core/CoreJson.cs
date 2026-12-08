@@ -8,5 +8,6 @@ namespace AgentIsland.Core;
 /// calls go through a context. Preferences has its own (PreferencesJson).
 [JsonSerializable(typeof(Dictionary<string, LogParseCache.Entry>), TypeInfoPropertyName = "ParseCache")]
 [JsonSerializable(typeof(Dictionary<string, string>), TypeInfoPropertyName = "StringMap")]
+[JsonSerializable(typeof(AckWatermarkStoreDto), TypeInfoPropertyName = "AckWatermarks")]
 [JsonSerializable(typeof(string))]
 internal sealed partial class CoreJson : JsonSerializerContext;

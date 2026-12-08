@@ -73,6 +73,8 @@ public static class AppModel
     internal static Func<DateTimeOffset>? ClockOverride { get; set; }
     internal static Func<DisplayProvider, IReadOnlyList<string>>? WarningsOverride { get; set; }
     internal static Func<DisplayProvider, StatusTokens?>? TokensOverride { get; set; }
+    internal static Func<IReadOnlyDictionary<string, string>>? ReplyPreviewsOverride { get; set; }
+    private static int _previewRefreshInFlight;
 
     internal static void ResetForTests()
     {
@@ -115,6 +117,7 @@ public static class AppModel
             ClockOverride = null;
             WarningsOverride = null;
             TokensOverride = null;
+            ReplyPreviewsOverride = null;
         }
     }
 
@@ -154,7 +157,27 @@ public static class AppModel
         QuotaInputOverride?.Invoke() ?? QuotaPoolInput.FromStores(now);
 
     internal static IReadOnlyList<ScannedSession> CurrentSessions() =>
-        SessionsOverride?.Invoke() ?? ActivityMonitor.Shared.Sessions;
+        SessionsOverride is not null
+            ? WaitingAckStore.Shared.ProjectAll(SessionsOverride())
+            : ActivityMonitor.Shared.Sessions;
+
+    private static IReadOnlyDictionary<string, string>? CurrentReplyPreviews()
+    {
+        if (!DrawerStore.Shared.ShowReplyPreview) return null;
+        return ReplyPreviewsOverride?.Invoke() ?? ReplyPreviewStore.Shared.Snapshot();
+    }
+
+    private static void TriggerPreviewRefreshAsync(IReadOnlyList<ScannedSession> sessions)
+    {
+        if (!DrawerStore.Shared.ShowReplyPreview || ReplyPreviewsOverride is not null) return;
+        if (Interlocked.Exchange(ref _previewRefreshInFlight, 1) != 0) return;
+        var copy = sessions.ToList();
+        _ = Task.Run(() =>
+        {
+            try { ReplyPreviewStore.Shared.Refresh(copy); }
+            finally { Interlocked.Exchange(ref _previewRefreshInFlight, 0); }
+        });
+    }
 
     private static IReadOnlyDictionary<string, PhaseReading> CurrentPhases() =>
         PhasesOverride?.Invoke() ?? ActivityMonitor.Shared.Phases;
@@ -222,6 +245,7 @@ public static class AppModel
                 case "theme": store.Theme = property.Value.GetString() == "classic" ? CharacterTheme.Classic : CharacterTheme.Pixel; break;
                 case "display": IslandTargetDisplayStore.Shared.Choice = property.Value.GetString() ?? "auto"; break;
                 case "speech": store.SpeechBubbles = property.Value.GetBoolean(); break;
+                case "showReplyPreview": store.ShowReplyPreview = property.Value.GetBoolean(); break;
                 case "fps": store.FrameRate = property.Value.GetInt32(); break;
                 case "saveBattery": store.SaveBattery = property.Value.GetBoolean(); break;
                 case "overFullscreen": store.ShowOverFullscreen = property.Value.GetBoolean(); break;
@@ -246,6 +270,29 @@ public static class AppModel
             }
         }
         return Ok();
+    }
+
+    /// Locally acknowledges a waiting session watermark without mutating any host files,
+    /// bypassing the 2s dwell so the character settles immediately.
+    /// Request: {"method":"ackWaiting","ackKey":"host|sessionId|watermark"}
+    public static string AckWaiting(JsonElement request)
+    {
+        var key = request.TryGetProperty("ackKey", out var ak) && ak.ValueKind == JsonValueKind.String
+            ? ak.GetString()
+            : request.TryGetProperty("key", out var k) && k.ValueKind == JsonValueKind.String
+                ? k.GetString()
+                : null;
+        if (string.IsNullOrWhiteSpace(key))
+            return Json.Write(json => json.WriteBoolean("ok", false));
+
+        var acked = WaitingAckStore.Shared.Ack(key);
+        lock (Gate)
+        {
+            foreach (var bot in Bots) bot.PhaseSince = double.NegativeInfinity;
+            var utcNow = NowUtc();
+            Poll(_clock, utcNow, cardOpen: true, CurrentQuotaInput(utcNow));
+        }
+        return Json.Write(json => json.WriteBoolean("ok", acked));
     }
 
     private static bool IsPixel => DrawerStore.Shared.Theme == CharacterTheme.Pixel;
@@ -296,6 +343,7 @@ public static class AppModel
                 json.WriteBoolean("saveBattery", store.SaveBattery);
                 json.WriteBoolean("overFullscreen", store.ShowOverFullscreen);
                 json.WriteBoolean("speechBubbles", store.SpeechBubbles);
+                json.WriteBoolean("showReplyPreview", store.ShowReplyPreview);
                 json.WriteBoolean("chinese", L10n.IsChinese);
                 json.WriteString("display", IslandTargetDisplayStore.Shared.Choice);
                 json.WriteString("trayTooltip", trayTooltip);
@@ -440,6 +488,7 @@ public static class AppModel
             _metricsAt = now;
             SessionMetricsStore.Shared.Refresh(sessions);
         }
+        if (cardOpen) TriggerPreviewRefreshAsync(sessions);
 
         var evaluation = RoutedActivity.EvaluateByModel(sessions, at, CurrentIsOffline(), SafeClassify);
         _activity = evaluation.Frame;
@@ -659,6 +708,7 @@ public static class AppModel
             var now = NowUtc();
             var quotaInput = CurrentQuotaInput(now);
             var sessions = CurrentSessions();
+            TriggerPreviewRefreshAsync(sessions);
             var visible = VisibleCharacters(sessions, quotaInput, now);
             var order = DrawerStore.Shared.Order.Where(p => p.HasCharacter()).ToList();
             var sections = Bots
@@ -762,7 +812,7 @@ public static class AppModel
         }
         return StatusTaskRows.Build(
             routed, phases, now, theme == CharacterTheme.Pixel,
-            CurrentMetrics(), bot.Provider);
+            CurrentMetrics(), bot.Provider, CurrentReplyPreviews());
     }
 
     private static void WriteCard(Utf8JsonWriter json, Bot bot, StatusCard card, CharacterTheme theme)
@@ -799,6 +849,9 @@ public static class AppModel
             if (row.Activity is { } activity) json.WriteString("activity", activity);
             if (row.Object is { } obj) json.WriteString("object", obj);
             if (row.SourceBadge is { } badge) json.WriteString("sourceBadge", badge);
+            if (row.CanAck) json.WriteBoolean("canAck", true);
+            if (row.AckKey is { Length: > 0 } ackKey) json.WriteString("ackKey", ackKey);
+            if (row.ReplyPreview is { Length: > 0 } replyPreview) json.WriteString("replyPreview", replyPreview);
             if (row.Metrics is { } metrics)
             {
                 json.WriteStartObject("metrics");

@@ -5,6 +5,7 @@ using AgentIsland.WinUI.Shell;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Documents;
 using Microsoft.UI.Xaml.Hosting;
@@ -69,14 +70,25 @@ internal sealed partial class HoverCard
         MaxLines = 1,
     };
 
-    /// 主对话：第一行是标记和任务名（最醒目），第二行是在做什么。
+    /// 主对话：第一行是标记（或已阅勾选框）和任务名（最醒目），第二行是在做什么，
+    /// 可选第三行（或指标之后）展示脱敏后的末条回复预览（默认 2 行，点击展开 4 行）。
     private FrameworkElement MainRow(StatusTaskRow row, double width, bool pixel, Dictionary<string, StatusTaskState> states)
     {
         var stack = new StackPanel { Spacing = 2 };
         var first = new Grid();
         first.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(Mark) });
         first.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Place(first, Marker(row, pixel, states), 0, 0);
+        if (row.CanAck && row.AckKey is { Length: > 0 } ackKey)
+        {
+            states[row.Id] = row.State;
+            var acked = _optimisticAcked.Contains(ackKey);
+            if (acked) stack.Opacity = 0.35;
+            Place(first, AckCheckbox(row, ackKey, acked, pixel, stack), 0, 0);
+        }
+        else
+        {
+            Place(first, Marker(row, pixel, states), 0, 0);
+        }
         var name = Caption(row.Name, "TextFillColorPrimaryBrush", NameGap(pixel));
         name.FontWeight = Microsoft.UI.Text.FontWeights.SemiBold;
         name.Tag = SystemFace;
@@ -88,48 +100,269 @@ internal sealed partial class HoverCard
             Place(first, SourceBadgeElement(sourceBadge, pixel), 0, 2);
         }
         stack.Children.Add(first);
-        var room = width - Mark;
+        var room = Math.Max(40, width - Mark);
         if (row.Metrics is not { } metrics)
         {
             var alone = Activity(row, room, withObject: true).Text;
             alone.Margin = new Thickness(Mark, 0, 0, 0);
             stack.Children.Add(alone);
-            return stack;
         }
-        // 第二行右侧是缓存率和速度；有指标时左边只写状态词，不写对象（设计稿 §2.4）。
-        var parts = Metrics(metrics);
-        Faced(parts.Line);
-        _metricParts[row.Id] = parts;
-        var hasSpeed = metrics.Speed is not null;
-        TextBlock? inlineText = null;
-        var placeBelow = _metricsBelow.ShouldPlaceBelow(row.Id, hasSpeed, () =>
+        else
         {
-            var (text, fits) = Activity(row, room - Wide(parts.Line) - MetricsGap, withObject: false);
-            if (!fits) return false;
-            inlineText = text;
-            return true;
-        });
-        if (!placeBelow && inlineText is not null)
-        {
-            var second = new Grid { Margin = new Thickness(Mark, 0, 0, 0), ColumnSpacing = MetricsGap };
-            second.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            second.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            Place(second, inlineText, 0, 0);
-            parts.Line.HorizontalAlignment = HorizontalAlignment.Right;
-            parts.Line.VerticalAlignment = VerticalAlignment.Center;
-            Place(second, parts.Line, 0, 1);
-            stack.Children.Add(second);
-            return stack;
+            // 第二行右侧是缓存率和速度；有指标时左边只写状态词，不写对象（设计稿 §2.4）。
+            var parts = Metrics(metrics);
+            Faced(parts.Line);
+            _metricParts[row.Id] = parts;
+            var hasSpeed = metrics.Speed is not null;
+            TextBlock? inlineText = null;
+            var placeBelow = _metricsBelow.ShouldPlaceBelow(row.Id, hasSpeed, () =>
+            {
+                var (text, fits) = Activity(row, room - Wide(parts.Line) - MetricsGap, withObject: false);
+                if (!fits) return false;
+                inlineText = text;
+                return true;
+            });
+            if (!placeBelow && inlineText is not null)
+            {
+                var second = new Grid { Margin = new Thickness(Mark, 0, 0, 0), ColumnSpacing = MetricsGap };
+                second.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                second.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                Place(second, inlineText, 0, 0);
+                parts.Line.HorizontalAlignment = HorizontalAlignment.Right;
+                parts.Line.VerticalAlignment = VerticalAlignment.Center;
+                Place(second, parts.Line, 0, 1);
+                stack.Children.Add(second);
+            }
+            else
+            {
+                // 上面按变窄的宽度量时记下的“要用短词”不作数：第 3 行有整行宽度，重新按整行量。
+                _shortened.Remove(row.Id);
+                var said = Activity(row, room, withObject: false).Text;
+                said.Margin = new Thickness(Mark, 0, 0, 0);
+                stack.Children.Add(said);
+                parts.Line.Margin = new Thickness(Mark, 0, 0, 0);
+                parts.Line.HorizontalAlignment = HorizontalAlignment.Left;
+                stack.Children.Add(parts.Line);
+            }
         }
-        // 上面按变窄的宽度量时记下的“要用短词”不作数：第 3 行有整行宽度，重新按整行量。
-        _shortened.Remove(row.Id);
-        var said = Activity(row, room, withObject: false).Text;
-        said.Margin = new Thickness(Mark, 0, 0, 0);
-        stack.Children.Add(said);
-        parts.Line.Margin = new Thickness(Mark, 0, 0, 0);
-        parts.Line.HorizontalAlignment = HorizontalAlignment.Left;
-        stack.Children.Add(parts.Line);
+        if (row.ReplyPreview is { Length: > 0 } preview)
+        {
+            stack.Children.Add(ReplyPreviewBlock(row.Id, preview, room, pixel));
+        }
         return stack;
+    }
+
+    private Button CreateBorderlessCardButton()
+    {
+        var btn = new Button
+        {
+            IsTabStop = false,
+            AllowFocusOnInteraction = false,
+            Padding = new Thickness(0),
+            MinWidth = 0,
+            MinHeight = 0,
+            BorderThickness = new Thickness(0),
+            Background = TransparentHitBrush,
+        };
+        btn.Resources["ButtonBackgroundPointerOver"] = TransparentHitBrush;
+        btn.Resources["ButtonBackgroundPressed"] = TransparentHitBrush;
+        btn.Resources["ButtonBorderBrushPointerOver"] = TransparentHitBrush;
+        btn.Resources["ButtonBorderBrushPressed"] = TransparentHitBrush;
+        WireInteractivePressGuard(btn);
+        return btn;
+    }
+
+    /// Guards interactive buttons against 500ms refresh Detach() while pressed:
+    /// tracks left-button presses bound to the current card generation and releases on
+    /// PointerReleased / PointerCaptureLost / PointerCanceled / PointerExited (uncaptured) / Unloaded.
+    private void WireInteractivePressGuard(Button btn)
+    {
+        var pressed = false;
+        var pressedGen = 0;
+        void Release()
+        {
+            if (!pressed) return;
+            pressed = false;
+            if (pressedGen == _generation && _pressedInteractive > 0) _pressedInteractive--;
+            FlushDeferredRefreshIfIdle();
+        }
+        btn.AddHandler(UIElement.PointerPressedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, e) =>
+        {
+            if (_disposed || pressed) return;
+            if (!e.GetCurrentPoint(btn).Properties.IsLeftButtonPressed) return;
+            pressed = true;
+            pressedGen = _generation;
+            _pressedInteractive++;
+        }), handledEventsToo: true);
+        btn.AddHandler(UIElement.PointerReleasedEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => Release()), handledEventsToo: true);
+        btn.AddHandler(UIElement.PointerCaptureLostEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => Release()), handledEventsToo: true);
+        btn.AddHandler(UIElement.PointerCanceledEvent, new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => Release()), handledEventsToo: true);
+        btn.PointerExited += (_, _) =>
+        {
+            if (pressed && (btn.PointerCaptures is null || btn.PointerCaptures.Count == 0)) Release();
+        };
+        btn.Unloaded += (_, _) => Release();
+    }
+
+    /// 行首本地已阅勾选框（□ → ✅ + 轻柔淡出），透明扩大热区，不抢焦点、与右侧预览区完全隔离。
+    private FrameworkElement AckCheckbox(StatusTaskRow row, string ackKey, bool acked, bool pixel, FrameworkElement rowContainer)
+    {
+        var restBrush = StateInk(row.State);
+        var successBrush = Ink("Success");
+        var host = new Grid { Width = 10, Height = 10, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+
+        FrameworkElement MakeBox(Brush ink) => pixel
+            ? PixelBoxVisual(ink)
+            : new Border
+            {
+                Width = 10,
+                Height = 10,
+                CornerRadius = new CornerRadius(2),
+                BorderThickness = new Thickness(1.5),
+                BorderBrush = ink,
+            };
+
+        FrameworkElement MakeChecked() => pixel
+            ? PixelCheckVisual(successBrush)
+            : new FontIcon { Glyph = "\uE73E", FontSize = 10, FontFamily = Icons, Foreground = successBrush };
+
+        host.Children.Add(acked ? MakeChecked() : MakeBox(restBrush));
+
+        var btn = CreateBorderlessCardButton();
+        btn.Width = 18;
+        btn.Height = 18;
+        btn.Margin = new Thickness(-3, -3, -3, -3);
+        btn.HorizontalAlignment = HorizontalAlignment.Left;
+        btn.VerticalAlignment = VerticalAlignment.Center;
+        btn.Content = host;
+        var tip = L10n.Tr(acked ? "Marked as read" : "Mark as read");
+        ToolTipService.SetToolTip(btn, tip);
+        AutomationProperties.SetName(btn, tip);
+
+        btn.PointerEntered += (_, _) =>
+        {
+            if (_disposed || _optimisticAcked.Contains(ackKey)) return;
+            host.Children.Clear();
+            host.Children.Add(MakeBox(successBrush));
+        };
+        btn.PointerExited += (_, _) =>
+        {
+            if (_disposed || _optimisticAcked.Contains(ackKey)) return;
+            host.Children.Clear();
+            host.Children.Add(MakeBox(restBrush));
+        };
+        btn.Click += (_, _) =>
+        {
+            if (_disposed || !_optimisticAcked.Add(ackKey)) return;
+            host.Children.Clear();
+            host.Children.Add(MakeChecked());
+            ToolTipService.SetToolTip(btn, L10n.Tr("Marked as read"));
+            if (_reduced)
+            {
+                rowContainer.Opacity = 0.25;
+                AckRequested?.Invoke(ackKey);
+                return;
+            }
+            var visual = ElementCompositionPreview.GetElementVisual(rowContainer);
+            var fade = _compositor.CreateScalarKeyFrameAnimation();
+            fade.InsertKeyFrame(0, 1f);
+            fade.InsertKeyFrame(1, 0.25f);
+            fade.Duration = TimeSpan.FromMilliseconds(140);
+            visual.StartAnimation("Opacity", fade);
+
+            var timer = _root.DispatcherQueue.CreateTimer();
+            timer.Interval = TimeSpan.FromMilliseconds(140);
+            timer.IsRepeating = false;
+            var entry = (timer, ackKey);
+            _pendingAckCommits.Add(entry);
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                if (_pendingAckCommits.Remove(entry) && !_disposed)
+                {
+                    AckRequested?.Invoke(ackKey);
+                    FlushDeferredRefreshIfIdle();
+                }
+            };
+            timer.Start();
+        };
+
+        return new Grid { Width = Mark, VerticalAlignment = VerticalAlignment.Center, Children = { btn } };
+    }
+
+    private static Canvas PixelBoxVisual(Brush ink)
+    {
+        var cell = PixelPlate.Cell;
+        var canvas = new Canvas { Width = 5 * cell, Height = 5 * cell };
+        foreach (var (column, row) in Cells(StatusTaskState.NeedsYou))
+        {
+            var square = new Rectangle { Width = cell, Height = cell, Fill = ink };
+            Canvas.SetLeft(square, column * cell);
+            Canvas.SetTop(square, row * cell);
+            canvas.Children.Add(square);
+        }
+        return canvas;
+    }
+
+    private static Canvas PixelCheckVisual(Brush ink)
+    {
+        var cell = PixelPlate.Cell;
+        var canvas = new Canvas { Width = 5 * cell, Height = 5 * cell };
+        foreach (var (column, row) in Check)
+        {
+            var square = new Rectangle { Width = cell, Height = cell, Fill = ink };
+            Canvas.SetLeft(square, column * cell);
+            Canvas.SetTop(square, row * cell);
+            canvas.Children.Add(square);
+        }
+        return canvas;
+    }
+
+    /// 末条回复柔和紧凑预览：默认 2 行，点击展开至 4 行（再点收起），不撑宽卡身、不抢焦点。
+    private FrameworkElement ReplyPreviewBlock(string rowId, string preview, double room, bool pixel)
+    {
+        var expanded = _expandedPreviews.Contains(rowId);
+        var restBrush = Res<Brush>("TextFillColorTertiaryBrush");
+        var hoverBrush = Res<Brush>("TextFillColorSecondaryBrush");
+        var text = new TextBlock
+        {
+            Text = preview,
+            Tag = SystemFace,
+            FontSize = 11,
+            LineHeight = pixel ? 0 : 15,
+            Foreground = restBrush,
+            TextWrapping = TextWrapping.Wrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxLines = expanded ? 4 : 2,
+            MaxWidth = room,
+            Opacity = 0.92,
+        };
+        var btn = CreateBorderlessCardButton();
+        btn.Margin = new Thickness(Mark, 2, 0, 0);
+        btn.Padding = new Thickness(0, 1, 0, 1);
+        btn.HorizontalAlignment = HorizontalAlignment.Stretch;
+        btn.HorizontalContentAlignment = HorizontalAlignment.Left;
+        btn.MaxWidth = room;
+        btn.Content = text;
+        var tip = L10n.Tr(expanded ? "Click to collapse" : "Click to expand");
+        ToolTipService.SetToolTip(btn, tip);
+        AutomationProperties.SetName(btn, tip);
+
+        btn.PointerEntered += (_, _) =>
+        {
+            if (!_disposed) text.Foreground = hoverBrush;
+        };
+        btn.PointerExited += (_, _) =>
+        {
+            if (!_disposed) text.Foreground = restBrush;
+        };
+        btn.Click += (_, _) =>
+        {
+            if (_disposed) return;
+            if (!_expandedPreviews.Add(rowId)) _expandedPreviews.Remove(rowId);
+            ReapplyCurrent();
+        };
+        return btn;
     }
 
     /// 第二行：状态词按状态上色，后面跟对象（次墨色），从末尾截断。完整说法放不下就换短词，

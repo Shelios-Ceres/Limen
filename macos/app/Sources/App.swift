@@ -158,7 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         trayCardTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
             guard let self else { return }
             guard AppController.shared.cardBot == nil else { return }
-            if self.drawer.cards.isOpen && self.drawer.cards.isScrollable && self.drawer.cards.covers(NSEvent.mouseLocation) {
+            if self.drawer.cards.isOpen && self.drawer.cards.covers(NSEvent.mouseLocation) {
                 self.scheduleTrayCardClose(after: 1.0)
                 return
             }

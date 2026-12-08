@@ -9,6 +9,7 @@ enum AppStrings {
         "Shown models", "Shown agents", "Look", "Locked in place.\nRight-click to unlock.",
         "Today", "This month", "+{0} more",
         "Idle", "All idle", "Reading sessions…", "Cache",
+        "Mark as read", "Marked as read", "Click to expand", "Click to collapse",
     ]
 
     private static let zh: [String: String] = [

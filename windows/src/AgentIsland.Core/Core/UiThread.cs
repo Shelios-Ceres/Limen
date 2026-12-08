@@ -42,6 +42,28 @@ public static class UiThread
         else action();
     }
 
+    /// Runs immediately when already on the UI thread / serial queue; otherwise dispatches onto it.
+    public static void RunOnUi(Action action)
+    {
+        if (_serial)
+        {
+            RunSerial(() =>
+            {
+                action();
+                return 0;
+            });
+        }
+        else if (_context is { } context)
+        {
+            if (ReferenceEquals(SynchronizationContext.Current, context)) action();
+            else context.Post(static state => ((Action)state!)(), action);
+        }
+        else
+        {
+            action();
+        }
+    }
+
     /// Runs the action on the UI thread; the task completes once it has run.
     public static Task InvokeAsync(Action action)
     {

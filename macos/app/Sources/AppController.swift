@@ -108,6 +108,14 @@ final class AppController {
         }
     }
 
+    /// Locally acknowledges a waiting session watermark and immediately polls a fresh frame.
+    func ackWaiting(_ ackKey: String, completion: (() -> Void)? = nil) {
+        request("ackWaiting", ["ackKey": ackKey]) { [weak self] _ in
+            self?.poll()
+            completion?()
+        }
+    }
+
     /// Any other call, off the main thread; the reply comes back on it.
     func request(_ method: String, _ fields: [String: Any] = [:], completion: (([String: Any]) -> Void)? = nil) {
         guard let bridge else { completion?(["error": "no core"]); return }

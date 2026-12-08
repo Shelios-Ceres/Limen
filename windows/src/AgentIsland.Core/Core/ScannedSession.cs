@@ -25,6 +25,11 @@ public sealed record ScannedSession(
     public string Id => Tool.RawValue() + ":" + SessionId;
     public PhaseReading? PendingPrompt { get; init; }
 
+    /// True after WaitingAckStore.Project locally acknowledged and cleared this session's
+    /// current Asking/Approving PendingPrompt; suppresses downstream transcript-classifier
+    /// re-reads from resurrecting the same prompt until a newer prompt or turn arrives.
+    public bool PromptAcked { get; init; }
+
     /// The scan read the session's turn as over: a NetworkTrouble status is
     /// then how the turn ended, not a retry still under way.
     public bool TurnEnded { get; init; }

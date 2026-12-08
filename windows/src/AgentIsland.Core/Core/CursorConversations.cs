@@ -158,6 +158,27 @@ internal static class CursorConversations
         }
     }
 
+    /// Raw text of an assistant bubble (`type == 2`), reused from the scan's already-read
+    /// JSON without issuing any extra SQLite query. Returns null for user or empty bubbles.
+    internal static string? AssistantReplyText(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return null;
+            if (!root.TryGetProperty("type", out var t) || !t.TryGetInt32(out var type) || type != 2) return null;
+            if (root.TryGetProperty("toolFormerData", out var tool) && tool.ValueKind == JsonValueKind.Object) return null;
+            if (!root.TryGetProperty("text", out var text) || text.ValueKind != JsonValueKind.String) return null;
+            var raw = text.GetString();
+            return string.IsNullOrWhiteSpace(raw) ? null : raw;
+        }
+        catch (Exception)
+        {
+            return null;
+        }
+    }
+
     private static string? ReadColumnText(IntPtr statement, int column)
     {
         var pointer = ColumnText(statement, column);

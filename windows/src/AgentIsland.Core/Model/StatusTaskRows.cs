@@ -52,6 +52,15 @@ public sealed record StatusTaskRow(string Id, StatusRowKind Kind, int Depth, str
     /// ByModel 下该主对话是否来自非当前卡片原生直属的宿主（保留真实宿主判断，Cursor 对 Grok 视为跨宿主）。
     /// 供跨宿主噪声抑制在去行内 SourceBadge 后依然准确识别纯跨宿主任务。
     public bool IsCrossHost { get; init; }
+
+    /// 本地零侵入已阅勾选开关：仅对未 Ack 的等待行（含 ScheduledWaiting 主行）置 true，不含 Error 或纯 Working。
+    public bool CanAck { get; init; }
+
+    /// 回传给 WaitingAckStore.Shared.Ack 的稳定水印键（host|sessionId|watermark）。
+    public string? AckKey { get; init; }
+
+    /// 经 ReplyPreviewRedactor 脱敏清洗后的末条回复纯文本预览；无内容或隐私开关关闭时为 null。
+    public string? ReplyPreview { get; init; }
 }
 
 /// 缓存率和速度，已经按 §4.3 判断过能显示的部分：CachePercent 是向下取整的 0–100，Speed 是写好的 tok/s
@@ -235,12 +244,13 @@ public static class StatusTaskRows
     public static IReadOnlyList<StatusTaskRow> Build(
         IEnumerable<ScannedSession> sessions, IReadOnlyDictionary<string, PhaseReading> phases, DateTimeOffset now, bool pixel,
         IReadOnlyDictionary<string, SessionMetrics>? metrics = null,
-        DisplayProvider? targetCharacter = null)
+        DisplayProvider? targetCharacter = null,
+        IReadOnlyDictionary<string, string>? replyPreviews = null)
     {
         var latest = ActivityMonitor.LatestSessions(sessions).ToList();
         var canonicalTarget = targetCharacter?.Character();
         var mains = latest
-            .Select(session => Main(session, phases.TryGetValue(session.Id, out var reading) ? reading : null, now, canonicalTarget))
+            .Select(session => Main(session, phases.TryGetValue(session.Id, out var reading) ? reading : null, now, canonicalTarget, replyPreviews))
             .OfType<MainTask>()
             .Select(main => metrics is not null && main.Row.State == StatusTaskState.Running
                 && !main.IsScheduledWaiting
@@ -352,10 +362,15 @@ public static class StatusTaskRows
     /// 主对话一行：D4，主对话一轮做完算“等你回复”；出错和做完的留 15 分钟；有未读消息的算等你。
     private static MainTask? Main(
         ScannedSession session, PhaseReading? reading, DateTimeOffset now,
-        DisplayProvider? targetCharacter)
+        DisplayProvider? targetCharacter,
+        IReadOnlyDictionary<string, string>? replyPreviews)
     {
         var isCrossHost = IsCrossHostFor(session, targetCharacter);
-        var prompt = session.PendingPrompt ?? reading;
+        var preview = PreviewFor(session, replyPreviews);
+        var suppressedReading = session.PromptAcked && reading?.Phase is AgentPhase.Asking or AgentPhase.Approving
+            ? null
+            : reading;
+        var prompt = session.PendingPrompt ?? suppressedReading;
         var phase = AgentPhases.Combine(session.Status, prompt, session.TurnFailed);
         var ended = now - session.Modified > EndedShownFor;
         StatusTaskState state;
@@ -365,19 +380,19 @@ public static class StatusTaskRows
                 state = StatusTaskState.NeedsYou;
                 break;
             case AgentPhase.Failed or AgentPhase.AuthRequired:
-                if (ended) return IdleFallback(session, now, isCrossHost);
+                if (ended) return IdleFallback(session, now, isCrossHost, preview);
                 state = StatusTaskState.Error;
                 break;
             case AgentPhase.NetworkTrouble:
-                if (session.TurnEnded && ended) return IdleFallback(session, now, isCrossHost);
+                if (session.TurnEnded && ended) return IdleFallback(session, now, isCrossHost, preview);
                 state = StatusTaskState.Error;
                 break;
             case AgentPhase.Finished:
-                if (ended) return IdleFallback(session, now, isCrossHost);
+                if (ended) return IdleFallback(session, now, isCrossHost, preview);
                 state = StatusTaskState.NeedsYou;
                 break;
             case AgentPhase.Idle:
-                return IdleFallback(session, now, isCrossHost);
+                return IdleFallback(session, now, isCrossHost, preview);
             default:
                 state = StatusTaskState.Running;
                 break;
@@ -388,28 +403,42 @@ public static class StatusTaskRows
         {
             detail = L10n.Tr("Connection dropped");
         }
+        var ackKey = state == StatusTaskState.NeedsYou ? UnackedKey(WaitingAckStore.AckKeyFor(session)) : null;
         return new MainTask(session, new StatusTaskRow(session.Id, StatusRowKind.Task, 0, MainName(session.Label), state, Short(phase))
         {
             Activity = Full(phase),
             Object = string.IsNullOrWhiteSpace(detail) ? null : detail,
             SourceBadge = null,
             IsCrossHost = isCrossHost,
+            CanAck = ackKey is not null,
+            AckKey = ackKey,
+            ReplyPreview = preview,
         });
     }
+
+    private static string? PreviewFor(ScannedSession session, IReadOnlyDictionary<string, string>? replyPreviews) =>
+        replyPreviews is not null && replyPreviews.TryGetValue(session.Id, out var text) && !string.IsNullOrWhiteSpace(text)
+            ? text
+            : null;
+
+    private static string? UnackedKey(string? key) =>
+        key is { Length: > 0 } && !WaitingAckStore.Shared.IsAcked(key)
+            ? key
+            : null;
 
     private static bool IsCrossHostFor(ScannedSession session, DisplayProvider? targetCharacter) =>
         targetCharacter is { } target
         && session.Tool.ToDisplayProvider() != target;
 
-    private static MainTask? IdleFallback(ScannedSession session, DateTimeOffset now, bool isCrossHost)
+    private static MainTask? IdleFallback(ScannedSession session, DateTimeOffset now, bool isCrossHost, string? preview)
     {
-        if (session.UnreadMail.Count > 0) return Mail(session, isCrossHost);
+        if (session.UnreadMail.Count > 0) return Mail(session, isCrossHost, preview);
         if (session.HasScheduledWaiting || session.ScheduledTaskCount > 0)
-            return ScheduledWaiting(session, now, isCrossHost);
+            return ScheduledWaiting(session, now, isCrossHost, preview);
         return null;
     }
 
-    private static MainTask ScheduledWaiting(ScannedSession session, DateTimeOffset now, bool isCrossHost)
+    private static MainTask ScheduledWaiting(ScannedSession session, DateTimeOffset now, bool isCrossHost, string? preview)
     {
         string? detail = null;
         if (session.ScheduledReplyAtUtc is { } replyUtc)
@@ -422,6 +451,7 @@ public static class StatusTaskRows
         {
             detail = L10n.TrFormat("{0} scheduled tasks", session.ScheduledTaskCount);
         }
+        var ackKey = UnackedKey(WaitingAckStore.ScheduledAckKeyFor(session));
         return new MainTask(session, new StatusTaskRow(
             session.Id,
             StatusRowKind.Task,
@@ -434,18 +464,25 @@ public static class StatusTaskRows
             Object = detail,
             SourceBadge = null,
             IsCrossHost = isCrossHost,
+            CanAck = ackKey is not null,
+            AckKey = ackKey,
+            ReplyPreview = preview,
         }, IsScheduledWaiting: true);
     }
 
-    private static MainTask Mail(ScannedSession session, bool isCrossHost)
+    private static MainTask Mail(ScannedSession session, bool isCrossHost, string? preview)
     {
         var count = session.UnreadMail.Count;
+        var ackKey = UnackedKey(WaitingAckStore.MailAckKeyFor(session));
         return new MainTask(session, new StatusTaskRow(session.Id, StatusRowKind.Task, 0, MainName(session.Label), StatusTaskState.NeedsYou,
             L10n.Tr("Mail (short)"))
         {
             Activity = count > 1 ? L10n.TrFormat("{0} new messages", count) : L10n.Tr("New mail"),
             SourceBadge = null,
             IsCrossHost = isCrossHost,
+            CanAck = ackKey is not null,
+            AckKey = ackKey,
+            ReplyPreview = preview,
         });
     }
 
@@ -780,6 +817,8 @@ public static class StatusTaskRows
             key.Append(row.Id).Append('|').Append((int)row.Kind).Append('|').Append(row.Depth.ToString(CultureInfo.InvariantCulture))
                 .Append('|').Append(row.Name).Append('|').Append((int)row.State).Append('|').Append(row.Word)
                 .Append('|').Append(row.Activity).Append('|').Append(row.Object).Append('|').Append(row.SourceBadge)
+                .Append('|').Append(row.CanAck ? '1' : '0').Append('|').Append(row.AckKey)
+                .Append('|').Append(row.ReplyPreview)
                 // 只记有没有缓存率、有没有速度，不记数字：数字每 5 秒变一次，由卡原地更新，不重建。
                 .Append('|').Append(row.Metrics?.CachePercent is not null ? 'c' : '-').Append(row.Metrics?.Speed is not null ? 's' : '-')
                 .Append('\n');

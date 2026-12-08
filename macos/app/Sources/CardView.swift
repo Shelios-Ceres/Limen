@@ -240,6 +240,10 @@ struct CardSection: View {
     let card: CardModel
     let palette: Palette
     let single: Bool
+    var expandedRows: Set<String> = []
+    var ackedRows: Set<String> = []
+    var onToggleExpand: ((String) -> Void)? = nil
+    var onAckRow: ((String) -> Void)? = nil
 
     private var pixel: Bool { palette.skin == .pixel }
     private var indent: CGFloat { pixel ? 14 : 24 }
@@ -343,9 +347,15 @@ struct CardSection: View {
     }
 
     private func mainTaskRow(_ row: TaskRowModel) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        let ackKey = (row.canAck == true) ? row.ackKey : nil
+        let isAcked = ackKey.map { ackedRows.contains($0) } ?? false
+        return VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .center, spacing: 0) {
-                taskMarker(row.state).frame(width: markWidth, alignment: .leading)
+                if let key = ackKey, !key.isEmpty {
+                    ackButton(row: row, ackKey: key, isAcked: isAcked)
+                } else {
+                    taskMarker(row.state).frame(width: markWidth, alignment: .leading)
+                }
                 // Use system font for task names under Pixel English so CJK titles render cleanly (D6).
                 if pixel && !PixelFace.chinese {
                     Text(row.name).font(.system(size: 12, weight: .semibold)).foregroundColor(primary).lineLimit(1)
@@ -376,6 +386,69 @@ struct CardSection: View {
                 activityText(row, withObject: true)
                     .padding(.leading, markWidth)
             }
+            if let preview = row.replyPreview, !preview.isEmpty {
+                replyPreviewButton(rowId: row.id, text: preview)
+                    .padding(.leading, markWidth)
+                    .padding(.top, 2)
+            }
+        }
+        .opacity(isAcked ? 0.35 : 1.0)
+    }
+
+    /// Left-edge local ack checkbox (□ -> ✓) isolated from the preview expand hit area.
+    private func ackButton(row: TaskRowModel, ackKey: String, isAcked: Bool) -> some View {
+        let color = isAcked ? palette.color("Success") : stateInk(row.state)
+        return Button(action: { onAckRow?(ackKey) }) {
+            ackVisual(color: color, isAcked: isAcked)
+                .frame(width: markWidth + 4, height: 16, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .frame(width: markWidth, alignment: .leading)
+        .help(AppStrings.t(isAcked ? "Marked as read" : "Mark as read"))
+    }
+
+    @ViewBuilder private func ackVisual(color: Color, isAcked: Bool) -> some View {
+        if pixel {
+            if isAcked {
+                PixelIcon(name: "check", ink: color, cell: 1)
+            } else {
+                Rectangle().stroke(color, lineWidth: 2).frame(width: 8, height: 8)
+            }
+        } else {
+            if isAcked {
+                Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).foregroundColor(color)
+            } else {
+                RoundedRectangle(cornerRadius: 2).stroke(color, lineWidth: 1.5).frame(width: 9, height: 9)
+            }
+        }
+    }
+
+    /// Compact redacted reply preview: 2 lines by default, click to toggle 4 lines.
+    private func replyPreviewButton(rowId: String, text: String) -> some View {
+        let expanded = expandedRows.contains(rowId)
+        let limit = expanded ? 4 : 2
+        return Button(action: { onToggleExpand?(rowId) }) {
+            replyPreviewText(text: text, limit: limit)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help(AppStrings.t(expanded ? "Click to collapse" : "Click to expand"))
+    }
+
+    @ViewBuilder private func replyPreviewText(text: String, limit: Int) -> some View {
+        if pixel && PixelFace.chinese {
+            SkinText(pixel: true, text: text, pixelSize: 13, size: 11, color: tertiary, lines: limit)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundColor(tertiary)
+                .lineLimit(limit)
+                .truncationMode(.tail)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -577,6 +650,10 @@ struct CardView: View {
     var tailY: CGFloat?
     var rightEdge = true
     var maxBodyHeight: CGFloat? = nil
+    var expandedRows: Set<String> = []
+    var ackedRows: Set<String> = []
+    var onToggleExpand: ((String) -> Void)? = nil
+    var onAckRow: ((String) -> Void)? = nil
 
     private var pixel: Bool { palette.skin == .pixel }
     private var pointed: Bool { model.cards.count == 1 }
@@ -602,7 +679,9 @@ struct CardView: View {
                     VStack(alignment: .leading, spacing: 0) {
                         ForEach(Array(indexes.enumerated()), id: \.offset) { row, index in
                             if row > 0 { rule.padding(.vertical, pixel ? 9 : 10) }
-                            CardSection(card: model.cards[index], palette: palette, single: pointed)
+                            CardSection(card: model.cards[index], palette: palette, single: pointed,
+                                        expandedRows: expandedRows, ackedRows: ackedRows,
+                                        onToggleExpand: onToggleExpand, onAckRow: onAckRow)
                         }
                     }
                     .frame(width: column, alignment: .topLeading)

@@ -7,6 +7,7 @@ import AppKit
 struct DrawerPrefs: Decodable, Sendable {
     let theme: String
     let speech: Bool
+    let showReplyPreview: Bool?
     let side: String
     let offset: Double
     let locked: Bool
@@ -299,6 +300,7 @@ enum UIStrings {
         "The column of characters on the edge of your screen. Hover one for its status, click it for its settings, drag it to move the drawer, right-click it for options.",
         "Characters", "Character style", "Pixel bots drawn for each agent, or the classic shapes you can recolour", "Pixel", "Classic",
         "Character lines", "A character speaks up in a bubble when a session is done, asks you something, needs your approval or hits an error",
+        "Show reply preview", "Show a redacted snippet of the latest assistant reply on hover cards; turning this off clears the cache and skips reading reply text",
         "Placement", "Display", "Automatic (primary display)", "A pinned display falls back to automatic while it is unplugged", "Display {0}", "primary", "Right edge", "Left edge", "Edge", "Which side of the screen the drawer docks to",
         "Center on the edge", "Locked", "Unlocked", "Lock position", "Position",
         "Characters stay put: dragging won't move the drawer, and a character appearing or leaving won't shift the ones above it",

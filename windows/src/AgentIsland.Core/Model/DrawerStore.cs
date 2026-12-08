@@ -37,6 +37,8 @@ public sealed class DrawerStore : INotifyPropertyChanged
     private const string SaveBatteryKey = "AgentIsland.drawer.saveBattery";
     private const string OverFullscreenKey = "AgentIsland.drawer.overFullscreen";
     private const string SpeechKey = "AgentIsland.drawer.speech";
+    private const string ShowReplyPreviewKey = "AgentIsland.drawer.showReplyPreview";
+    public const string ShowReplyPreviewProperty = nameof(ShowReplyPreview);
     private const string ThemeKey = "AgentIsland.drawer.theme";
     private const string LockedKey = "AgentIsland.drawer.locked";
     private const string PinnedTopKey = "AgentIsland.drawer.pinnedTop";
@@ -264,6 +266,20 @@ public sealed class DrawerStore : INotifyPropertyChanged
             if (SpeechBubbles == value) return;
             Preferences.Set(SpeechKey, value);
             Raise(nameof(SpeechBubbles));
+        }
+    }
+
+    /// Hover cards show a redacted preview of each session's latest assistant reply.
+    /// Turning this off immediately clears the preview cache and skips all preview disk reads.
+    public bool ShowReplyPreview
+    {
+        get => Preferences.Get<bool?>(ShowReplyPreviewKey) ?? true;
+        set
+        {
+            if (ShowReplyPreview == value) return;
+            Preferences.Set(ShowReplyPreviewKey, value);
+            if (!value) ReplyPreviewStore.Shared.Clear();
+            Raise(ShowReplyPreviewProperty);
         }
     }
 

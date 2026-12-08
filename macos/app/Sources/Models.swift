@@ -48,6 +48,7 @@ struct FrameModel: Decodable, Sendable {
     let saveBattery: Bool
     let overFullscreen: Bool?
     let speechBubbles: Bool
+    let showReplyPreview: Bool?
     let chinese: Bool
     let display: String
     let trayTooltip: String?
@@ -107,6 +108,27 @@ struct TaskRowModel: Decodable, Identifiable, Sendable {
     let object: String?
     let sourceBadge: String?
     let metrics: TaskMetricsModel?
+    let canAck: Bool?
+    let ackKey: String?
+    let replyPreview: String?
+
+    init(id: String, kind: String, depth: Int, name: String, state: String, word: String,
+         activity: String?, object: String?, sourceBadge: String?, metrics: TaskMetricsModel?,
+         canAck: Bool? = nil, ackKey: String? = nil, replyPreview: String? = nil) {
+        self.id = id
+        self.kind = kind
+        self.depth = depth
+        self.name = name
+        self.state = state
+        self.word = word
+        self.activity = activity
+        self.object = object
+        self.sourceBadge = sourceBadge
+        self.metrics = metrics
+        self.canAck = canAck
+        self.ackKey = ackKey
+        self.replyPreview = replyPreview
+    }
 
     var isMain: Bool { kind == "task" && depth == 0 }
 }

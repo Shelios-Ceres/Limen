@@ -1,4 +1,5 @@
 using System.Numerics;
+using AgentIsland.WinUI.Platform;
 using AgentIsland.WinUI.Shell;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -18,8 +19,13 @@ internal sealed partial class HoverCard
     {
         Present(request, resetScroll: true);
         Rest();
+        var beforePopups = !_popup.ShouldConstrainToRootBounds && _ownerHwnd != IntPtr.Zero
+            ? Win32.ProcessPopupWindows(_ownerHwnd).ToHashSet()
+            : null;
         _popup.IsOpen = true;
-        SetInteractive(_scrollable);
+        SetInteractive(true);
+        EnsurePopupNoActivate(beforePopups);
+        _root.DispatcherQueue?.TryEnqueue(() => EnsurePopupNoActivate(beforePopups));
         if (request.Pixel)
         {
             if (request.ReducedMotion) return;
@@ -356,7 +362,7 @@ internal sealed partial class HoverCard
     {
         _animating = false;
         Rest();
-        if (_refresh is not { } refresh) return;
+        if (DeferringRefresh || _refresh is not { } refresh) return;
         _refresh = null;
         Present(refresh);
         Rest();

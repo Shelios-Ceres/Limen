@@ -13,6 +13,8 @@ internal static class Win32
     public const uint SwpNoMove = 0x2;
     public const uint SwpNoActivate = 0x10;
     public const uint MonitorDefaultToNearest = 2;
+    public const uint GwOwner = 4;
+    public const string PopupWindowClass = "Microsoft.UI.Content.PopupWindowSiteBridge";
     public static readonly IntPtr HwndTopmost = new(-1);
 
     [StructLayout(LayoutKind.Sequential)]
@@ -90,6 +92,54 @@ internal static class Win32
 
     [DllImport("user32.dll")]
     public static extern bool EnumChildWindows(IntPtr parent, EnumChildProc callback, IntPtr data);
+
+    private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr data);
+
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr data);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindow(IntPtr hwnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hwnd);
+
+    /// Lists top-level WinUI PopupWindowSiteBridge windows belonging to the current process,
+    /// optionally filtered to windows owned by `ownerHwnd` (falling back to all process popups
+    /// when WinUI leaves GW_OWNER unset).
+    public static List<IntPtr> ProcessPopupWindows(IntPtr ownerHwnd)
+    {
+        var owned = new List<IntPtr>();
+        var all = new List<IntPtr>();
+        var pid = (uint)Environment.ProcessId;
+        EnumWindows((hwnd, _) =>
+        {
+            GetWindowThreadProcessId(hwnd, out var windowPid);
+            if (windowPid != pid) return true;
+            if (ClassOf(hwnd) != PopupWindowClass) return true;
+            all.Add(hwnd);
+            if (ownerHwnd != IntPtr.Zero && GetWindow(hwnd, GwOwner) == ownerHwnd)
+                owned.Add(hwnd);
+            return true;
+        }, IntPtr.Zero);
+        return owned.Count > 0 ? owned : all;
+    }
+
+    /// Marks a top-level popup HWND as non-activating and hidden from Alt+Tab/taskbar
+    /// so clicking controls inside the hover card never steals foreground focus.
+    public static void ApplyNoActivate(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return;
+        var style = (long)GetWindowLongPtr(hwnd, GwlExStyle);
+        var target = style | WsExNoActivate | WsExToolWindow;
+        if (target != style) SetWindowLongPtr(hwnd, GwlExStyle, (IntPtr)target);
+    }
 
     public static string ClassOf(IntPtr hwnd)
     {

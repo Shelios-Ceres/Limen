@@ -20,7 +20,8 @@ public static partial class SessionScanner
     {
         var path = CursorGlobalDbPath;
         if (!File.Exists(path)) return new List<ScannedSession>();
-        var fingerprint = FileStamp(path) + "|" + FileStamp(path + "-wal");
+        var showPreview = Model.DrawerStore.Shared.ShowReplyPreview;
+        var fingerprint = FileStamp(path) + "|" + FileStamp(path + "-wal") + "|" + (showPreview ? "p1" : "p0");
 
         List<CursorConversation>? cached = null;
         lock (CursorGate)
@@ -63,7 +64,8 @@ public static partial class SessionScanner
                 CursorConversations.Title(json) ?? composerId[..Math.Min(8, composerId.Length)],
                 turn.IsDone,
                 turn.Key,
-                stamp));
+                stamp,
+                showPreview ? CursorConversations.AssistantReplyText(json) : null));
         }
         parsed.Sort((a, b) => b.Stamp.CompareTo(a.Stamp));
 
@@ -87,7 +89,32 @@ public static partial class SessionScanner
     /// One parsed conversation. Deliberately holds no status: status is a
     /// function of the CURRENT clock and is recomputed on every scan.
     private readonly record struct CursorConversation(
-        string Id, string Label, bool IsDone, string? TurnKey, DateTimeOffset Stamp);
+        string Id, string Label, bool IsDone, string? TurnKey, DateTimeOffset Stamp, string? ReplyText = null);
+
+    /// Returns the assistant reply text already parsed during ScanCursor (0 extra SQLite queries).
+    internal static string? CursorReplyText(string sessionId)
+    {
+        lock (CursorGate)
+        {
+            foreach (var conversation in _cursorCache)
+            {
+                if (string.Equals(conversation.Id, sessionId, StringComparison.Ordinal))
+                    return conversation.ReplyText;
+            }
+        }
+        return null;
+    }
+
+    internal static void SetCursorReplyTextForTests(string sessionId, string? replyText)
+    {
+        lock (CursorGate)
+        {
+            var next = _cursorCache.Where(c => !string.Equals(c.Id, sessionId, StringComparison.Ordinal)).ToList();
+            if (replyText is not null)
+                next.Add(new CursorConversation(sessionId, sessionId, true, "test", DateTimeOffset.UtcNow, replyText));
+            _cursorCache = next;
+        }
+    }
 
     private static ScannedSession CursorSession(CursorConversation conversation, DateTimeOffset now)
     {

@@ -136,6 +136,10 @@ struct DrawerPage: View {
             SettingRow(store: store, glyph: "E8BD", symbol: "text.bubble", title: store.t("Character lines"), subtitle: store.t("A character speaks up in a bubble when a session is done, asks you something, needs your approval or hits an error")) {
                 KitToggle(store: store, isOn: drawer.speech) { store.setDrawer(["speech": $0]) }
             }
+            SettingRow(store: store, glyph: "E890", symbol: "eye", title: store.t("Show reply preview"),
+                       subtitle: store.t("Show a redacted snippet of the latest assistant reply on hover cards; turning this off clears the cache and skips reading reply text")) {
+                KitToggle(store: store, isOn: drawer.showReplyPreview ?? true) { store.setDrawer(["showReplyPreview": $0]) }
+            }
             SectionLabel(store: store, text: store.t("Placement"))
             SettingRow(store: store, glyph: "E8AB", symbol: "rectangle.righthalf.inset.filled", title: store.t("Edge"), subtitle: store.t("Which side of the screen the drawer docks to")) {
                 KitMenu(store: store, options: [store.t("Right edge"), store.t("Left edge")], selected: drawer.side == "right" ? 0 : 1) { index in

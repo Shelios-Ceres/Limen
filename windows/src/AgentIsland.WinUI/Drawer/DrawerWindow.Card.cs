@@ -23,6 +23,43 @@ internal sealed partial class DrawerWindow
         else only.Bubble?.Hide(animated: false);
         ShowCard();
         ReadMetricsNow();
+        ReadPreviewsNow();
+    }
+
+    /// 卡片打开后在后台提取末条回复脱敏预览，避免阻塞 UI 线程；隐私开关关闭时短路 0 I/O。
+    private async void ReadPreviewsNow()
+    {
+        if (!DrawerStore.Shared.ShowReplyPreview) return;
+        try
+        {
+            var sessions = ActivityMonitor.Shared.Sessions;
+            var changed = await Task.Run(() => ReplyPreviewStore.Shared.Refresh(sessions));
+            if (changed && !_closed) RefreshCard();
+        }
+        catch (Exception error)
+        {
+            CrashLog.Write(error, "Drawer previews");
+        }
+    }
+
+    private void OnCardAckRequested(string ackKey)
+    {
+        if (_closed) return;
+        WaitingAckStore.Shared.Ack(ackKey);
+    }
+
+    /// 本地已阅投影后立即绕过 2s MinDwellSeconds 同步宠物状态、收回气泡并刷新卡片。
+    private void OnAckProjected()
+    {
+        if (_closed) return;
+        _queue.TryEnqueue(() =>
+        {
+            if (_closed) return;
+            foreach (var bot in _bots) bot.PhaseSince = double.NegativeInfinity;
+            PumpSpeech(_clock.Elapsed.TotalSeconds);
+            Poll();
+            RefreshCard();
+        });
     }
 
     /// 卡关着时 Poll 不读日志；卡一打开就在后台补读一次，读数有了再刷新卡
@@ -99,7 +136,8 @@ internal sealed partial class DrawerWindow
         }
         return StatusTaskRows.Build(
             sessions, phases, DateTimeOffset.UtcNow, theme == CharacterTheme.Pixel,
-            SessionMetricsStore.Shared.Snapshot(), bot.Provider);
+            SessionMetricsStore.Shared.Snapshot(), bot.Provider,
+            DrawerStore.Shared.ShowReplyPreview ? ReplyPreviewStore.Shared.Snapshot() : null);
     }
 
     /// 全员卡的面板：智能选取当前钉住额度池（优先有活跃会话且有有效池的模型，否则取首个已就绪有效池），

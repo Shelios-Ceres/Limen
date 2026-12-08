@@ -10,8 +10,24 @@ namespace AgentIsland.Core;
 /// task_complete) must never wait for the fallback poll.
 public sealed class ActivityMonitor : INotifyPropertyChanged
 {
-    public static ActivityMonitor Shared { get; } = new();
-    internal ActivityMonitor() { }
+    public static ActivityMonitor Shared { get; } = CreateShared();
+
+    private static ActivityMonitor CreateShared()
+    {
+        var monitor = new ActivityMonitor(WaitingAckStore.Shared, subscribe: true);
+        return monitor;
+    }
+
+    internal ActivityMonitor()
+        : this(WaitingAckStore.Shared, subscribe: false)
+    {
+    }
+
+    internal ActivityMonitor(WaitingAckStore ackStore, bool subscribe = true)
+    {
+        _ackStore = ackStore;
+        if (subscribe) _ackStore.Changed += OnAckChanged;
+    }
 
     public sealed record ActiveThread(
         string SessionId,
@@ -43,12 +59,19 @@ public sealed class ActivityMonitor : INotifyPropertyChanged
     /// not any agent's overall state moved with it.
     public event Action? WaitingChanged;
 
+    /// Raised on the UI thread right after local waiting-ack projection updates
+    /// Sessions, States, Threads, Phases and Waiting.
+    public event Action? AckProjected;
+
     internal static bool SameWaiting(IReadOnlyList<SessionEvent> before, IReadOnlyList<SessionEvent> after) =>
         before.Count == after.Count
         && before.Select(item => (item.Key, item.Kind)).ToHashSet()
             .SetEquals(after.Select(item => (item.Key, item.Kind)));
 
     private readonly SessionEventDetector _events = new();
+    private readonly WaitingAckStore _ackStore;
+    private List<ScannedSession> _rawSessions = new();
+    private IReadOnlyDictionary<string, PhaseReading> _rawPhases = new Dictionary<string, PhaseReading>();
 
     /// Providers whose session status is scanned. Cursor's comes from its
     /// globalStorage database, where a bubble's type marks a real turn
@@ -206,16 +229,19 @@ public sealed class ActivityMonitor : INotifyPropertyChanged
         // last-working stamp and keep a finished guest turn reading as work.
         var lastWorkingSnapshot = new Dictionary<string, DateTimeOffset>(
             _lastWorking, StringComparer.OrdinalIgnoreCase);
+        var ackGen = _ackStore.Generation;
         LastScan = Task.Run(() =>
             {
                 var gone = CoreProfile.Time("scan: process table", () => GoneProcesses());
                 var desktopGone = CoreProfile.Time("scan: desktop apps", () => GoneDesktopApps());
                 var offline = InternetStatus.IsOffline(now);
                 var scanned = CoreProfile.Time("scan: all agents", () => Scanner(now, lastWorkingSnapshot));
-                var sessions = CoreProfile.Time("scan: prepare and settle", () => Settle(PrepareSessions(scanned, now), gone, offline, desktopGone));
+                var rawSessions = CoreProfile.Time("scan: prepare and settle", () =>
+                    AttachClassifiedPrompts(Settle(PrepareSessions(scanned, now), gone, offline, desktopGone), now, ClassifyPhase));
+                var projected = _ackStore.ProjectAll(rawSessions);
                 var surfaces = CoreProfile.Time("scan: entries", AgentSurfaces.ReadNow);
-                var observed = CoreProfile.Time("scan: session events", () => _events.Observe(sessions, now));
-                return new Scan(sessions, offline, observed, surfaces, CoreProfile.Time("scan: phases", () => PhasesOf(sessions, now, ClassifyPhase)));
+                var observed = CoreProfile.Time("scan: session events", () => _events.Observe(projected, now));
+                return new Scan(rawSessions, projected, offline, observed, surfaces, CoreProfile.Time("scan: phases", () => PhasesOf(projected, now, ClassifyPhase)));
             })
             .ContinueWith(task =>
             {
@@ -230,14 +256,29 @@ public sealed class ActivityMonitor : INotifyPropertyChanged
                         var scan = task.Result;
                         IsOffline = scan.Offline;
                         if (scan.Surfaces is { } surfaces) AgentSurfaces.Shared.Observe(surfaces);
-                        Sessions = scan.Sessions;
-                        Phases = scan.Phases;
+                        _rawSessions = scan.RawSessions;
+                        _rawPhases = scan.Phases;
+                        var ackChanged = _ackStore.Generation != ackGen;
+                        var projected = ackChanged
+                            ? _ackStore.ProjectAll(scan.RawSessions)
+                            : scan.Sessions;
+                        var phases = ackChanged
+                            ? FilterPhases(scan.RawSessions, projected, scan.Phases)
+                            : scan.Phases;
+                        var nextWaiting = ackChanged
+                            ? FilterEvents(scan.RawSessions, projected, scan.Observed.Waiting)
+                            : scan.Observed.Waiting;
+                        var nextFresh = ackChanged
+                            ? FilterEvents(scan.RawSessions, projected, scan.Observed.Fresh)
+                            : scan.Observed.Fresh;
+                        Sessions = projected;
+                        Phases = phases;
                         HasScanned = true;
-                        Apply(scan.Sessions, now);
-                        var waitingChanged = !SameWaiting(Waiting, scan.Observed.Waiting);
-                        Waiting = scan.Observed.Waiting;
+                        Apply(projected, now);
+                        var waitingChanged = !SameWaiting(Waiting, nextWaiting);
+                        Waiting = nextWaiting;
                         if (waitingChanged) WaitingChanged?.Invoke();
-                        if (scan.Observed.Fresh.Count > 0) SessionEventsRaised?.Invoke(scan.Observed.Fresh);
+                        if (nextFresh.Count > 0) SessionEventsRaised?.Invoke(nextFresh);
                     }
                     else
                     {
@@ -259,7 +300,95 @@ public sealed class ActivityMonitor : INotifyPropertyChanged
             }, UiThread.Scheduler);
     }
 
-    private sealed record Scan(List<ScannedSession> Sessions, bool Offline, SessionObservation Observed, AgentSurfaces.Reading? Surfaces,
+    private void OnAckChanged() => UiThread.RunOnUi(ReprojectFromAck);
+
+    /// Re-projects the cached raw scan immediately on the UI thread when local ack
+    /// watermarks change, with zero disk I/O and no host mutation.
+    internal void ReprojectFromAck()
+    {
+        if (!HasScanned && _rawSessions.Count == 0) return;
+        var now = DateTimeOffset.UtcNow;
+        var projected = _ackStore.ProjectAll(_rawSessions);
+        Sessions = projected;
+        Phases = FilterPhases(_rawSessions, projected, _rawPhases);
+        Apply(projected, now);
+        var nextWaiting = FilterEvents(_rawSessions, projected, Waiting);
+        var waitingChanged = !SameWaiting(Waiting, nextWaiting);
+        Waiting = nextWaiting;
+        if (waitingChanged) WaitingChanged?.Invoke();
+        AckProjected?.Invoke();
+    }
+
+    private static IReadOnlyDictionary<string, PhaseReading> FilterPhases(
+        IReadOnlyList<ScannedSession> raw,
+        IReadOnlyList<ScannedSession> projected,
+        IReadOnlyDictionary<string, PhaseReading> source)
+    {
+        if (source.Count == 0) return source;
+        var byId = LatestById(projected);
+        var rawById = LatestById(raw);
+        var filtered = new Dictionary<string, PhaseReading>(StringComparer.Ordinal);
+        foreach (var (id, reading) in source)
+        {
+            if (!byId.TryGetValue(id, out var current)) continue;
+            if (current.Status is not (ActivityState.Working or ActivityState.NetworkTrouble or ActivityState.NeedsYou)) continue;
+            if (reading.Phase is AgentPhase.Asking or AgentPhase.Approving
+                && (current.PromptAcked
+                    || (rawById.TryGetValue(id, out var before)
+                        && before.PendingPrompt is not null
+                        && current.PendingPrompt is null)))
+            {
+                continue;
+            }
+            filtered[id] = reading;
+        }
+        return filtered;
+    }
+
+    internal static IReadOnlyList<SessionEvent> FilterEvents(
+        IReadOnlyList<ScannedSession> raw,
+        IReadOnlyList<ScannedSession> projected,
+        IReadOnlyList<SessionEvent> events)
+    {
+        if (events.Count == 0) return events;
+        var byId = LatestById(projected);
+        var rawById = LatestById(raw);
+        var output = new List<SessionEvent>(events.Count);
+        foreach (var item in events)
+        {
+            if (!byId.TryGetValue(item.SessionKey, out var current))
+            {
+                if (item.Kind == SessionEventKind.TaskSkipped) output.Add(item);
+                continue;
+            }
+            var keep = item.Kind switch
+            {
+                SessionEventKind.Done => current.Status == ActivityState.NeedsYou && !current.TurnFailed,
+                SessionEventKind.Mail => current.UnreadMail.Count > 0,
+                SessionEventKind.ScheduledUpdate => current.HasScheduledWaiting || current.ScheduledTaskCount > 0,
+                SessionEventKind.Question or SessionEventKind.Approval =>
+                    !current.PromptAcked
+                    && !(rawById.TryGetValue(item.SessionKey, out var before) && before.PendingPrompt is not null && current.PendingPrompt is null),
+                _ => true,
+            };
+            if (keep) output.Add(item);
+        }
+        return output;
+    }
+
+    private static Dictionary<string, ScannedSession> LatestById(IEnumerable<ScannedSession> sessions)
+    {
+        var map = new Dictionary<string, ScannedSession>(StringComparer.Ordinal);
+        foreach (var session in LatestSessions(sessions)) map[session.Id] = session;
+        return map;
+    }
+
+    private sealed record Scan(
+        List<ScannedSession> RawSessions,
+        List<ScannedSession> Sessions,
+        bool Offline,
+        SessionObservation Observed,
+        AgentSurfaces.Reading? Surfaces,
         IReadOnlyDictionary<string, PhaseReading> Phases);
 
     /// 每个没在空闲的会话此刻在做什么。读的是同一个按文件变动缓存的结果，
@@ -272,10 +401,33 @@ public sealed class ActivityMonitor : INotifyPropertyChanged
         {
             if (session.Status is not (ActivityState.Working or ActivityState.NetworkTrouble or ActivityState.NeedsYou)
                 || session.TranscriptPath is not { } path) continue;
-            if (classify(session.Tool, path, now) is { } reading) phases[session.Id] = reading;
+            if (classify(session.Tool, path, now) is not { } reading) continue;
+            if (session.PromptAcked && reading.Phase is AgentPhase.Asking or AgentPhase.Approving) continue;
+            phases[session.Id] = reading;
         }
         return phases;
     }
+
+    /// Enriches Working/NetworkTrouble sessions whose transcript classifier reports an active
+    /// Asking/Approving prompt (e.g. AGY ask_question, Claude AskUserQuestion, Codex request_user_input)
+    /// so WaitingAckStore can compute and project a stable prompt watermark uniformly.
+    internal static List<ScannedSession> AttachClassifiedPrompts(
+        List<ScannedSession> sessions,
+        DateTimeOffset now,
+        Func<TriggerTool, string, DateTimeOffset, PhaseReading?> classify) =>
+        sessions.ConvertAll(session =>
+        {
+            if (session.PendingPrompt is not null
+                || session.Status is not (ActivityState.Working or ActivityState.NetworkTrouble)
+                || session.TranscriptPath is not { } path)
+            {
+                return session;
+            }
+            var reading = classify(session.Tool, path, now);
+            return reading is { Phase: AgentPhase.Asking or AgentPhase.Approving }
+                ? session with { PendingPrompt = reading }
+                : session;
+        });
 
     internal static List<ScannedSession> PrepareSessions(IEnumerable<ScannedSession> sessions, DateTimeOffset now)
     {

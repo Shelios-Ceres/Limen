@@ -300,6 +300,8 @@ public static class RoutedActivity
                     && top.TranscriptPath is { } path
                         ? classifier(top.Tool, path, now)
                         : null);
+                if (top.PromptAcked && reading?.Phase is AgentPhase.Asking or AgentPhase.Approving)
+                    reading = null;
                 var phase = AgentPhases.Combine(top.Status, reading, top.TurnFailed);
                 var detail = reading is { } r && r.Phase == phase ? r.Detail : null;
                 if (phase == AgentPhase.NetworkTrouble && isOffline && (detail is null || top.TurnEnded))

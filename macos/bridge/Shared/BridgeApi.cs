@@ -21,7 +21,7 @@ public static class BridgeApi
             using var request = JsonDocument.Parse(requestJson);
             var method = request.RootElement.TryGetProperty("method", out var m) ? m.GetString() : null;
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
-            var reply = method is "frame" or "card" or "setDrawer" or "systemEvent" or "settings"
+            var reply = method is "frame" or "card" or "setDrawer" or "ackWaiting" or "systemEvent" or "settings"
                 or "set" or "agent" or "usage" or "rescan" or "looks"
                 ? UiThread.RunSerial(Dispatch) : Dispatch();
 
@@ -43,6 +43,7 @@ public static class BridgeApi
                 "rotationSetup" => RotationApi.Setup(request.RootElement),
                 "rotate" => RotationApi.Rotate(request.RootElement),
                 "setDrawer" => AppModel.SetDrawer(request.RootElement),
+                "ackWaiting" => AppModel.AckWaiting(request.RootElement),
                 "tr" => SettingsApi.Tr(request.RootElement),
                 "settings" => SettingsApi.Settings(request.RootElement),
                 "set" => SettingsApi.Set(request.RootElement),
